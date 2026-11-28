@@ -1053,7 +1053,12 @@ export function sendText(to: string, body: string) {
 }
 
 export function sendImage(to: string, link: string, caption = "") {
-  if (isMetaCustomer(to)) return metaSendImage(to, link);
+  // Messenger and Instagram photos carry no caption: its words (an offer's models and prices) follow as a message.
+  if (isMetaCustomer(to))
+    return metaSendImage(to, link).then(async (id) => {
+      if (caption.trim()) await metaSendText(to, caption);
+      return id;
+    });
   return sendMessage(to, { type: "image", image: caption ? { link, caption } : { link } });
 }
 
@@ -1161,7 +1166,10 @@ const AD_PRODUCTS: Record<string, string> = {
 };
 function adProduct(url?: string): string | undefined {
   const id = url?.match(/(\d{12,})\/?$/)?.[1];
-  if (!id) return undefined;
+  return id ? adProductById(id) : undefined;
+}
+// The product an ad sells, by its id (Messenger and Instagram ads give the id itself).
+export function adProductById(id: string): string | undefined {
   let saved: Record<string, string> = {};
   try {
     saved = JSON.parse(getSetting("ad_products") || "{}") as Record<string, string>;

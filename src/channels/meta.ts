@@ -8,7 +8,7 @@ import { config } from "../config.js";
 import { log } from "../scheduler.js";
 import { db, getSetting, saveContact, setSetting } from "../store.js";
 import { notifyError } from "../telegram.js";
-import { receiveCustomerMessage, receiveStaffMessage, type MediaJob } from "./whatsapp.js";
+import { adProductById, receiveCustomerMessage, receiveStaffMessage, type MediaJob } from "./whatsapp.js";
 
 export const isMetaCustomer = (customer: string) => customer.startsWith("fb:") || customer.startsWith("ig:");
 
@@ -96,27 +96,35 @@ function onCustomerEvent(prefix: string, event: MetaEvent) {
 
   if (event.postback) {
     const { mid, title, payload } = event.postback;
+    const ad = adOf(customer, event.postback.referral ?? event.referral);
     receiveCustomerMessage({
       customer,
       id: mid ?? `postback-${event.sender!.id}-${createdAt}`,
-      text: adNote(event.postback.referral ?? event.referral) + (title || payload || "[tapped a button]"),
+      text: adNote(ad) + (title || payload || "[tapped a button]"),
       createdAt,
       isText: true,
+      adId: ad?.ad_id,
     });
     return;
   }
 
   const message = event.message;
+  if (!message && fromAd(event.referral)) {
+    pendingAds.set(customer, { referral: event.referral, at: Date.now() });
+    log(`wa:${customer}`, `tapped the ad ${event.referral.ad_id ?? ""} «${event.referral.ads_context_data?.ad_title ?? ""}»`);
+    return;
+  }
   if (!message?.mid || message.is_deleted) return;
   if (message.is_unsupported && !message.text) {
     receiveCustomerMessage({ customer, id: message.mid, text: "[sent a message type we can't read]", createdAt });
     return;
   }
 
-  const prefixText = adNote(message.referral ?? event.referral) + (message.reply_to?.story ? "[replied to our story] " : "");
+  const ad = adOf(customer, message.referral ?? event.referral);
+  const prefixText = adNote(ad) + (message.reply_to?.story ? "[replied to our story] " : "");
   const attachments = message.attachments ?? [];
   if (!attachments.length) {
-    receiveCustomerMessage({ customer, id: message.mid, text: prefixText + (message.text?.trim() || "[empty message]"), createdAt, isText: true });
+    receiveCustomerMessage({ customer, id: message.mid, text: prefixText + (message.text?.trim() || "[empty message]"), createdAt, isText: true, adId: ad?.ad_id });
     return;
   }
   // One row per attachment (a photo each, so the AI sees them); the text goes with the first.
@@ -129,6 +137,7 @@ function onCustomerEvent(prefix: string, event: MetaEvent) {
       text: (n === 0 ? prefixText : "") + describeAttachment(attachment, caption),
       createdAt,
       media,
+      adId: n === 0 ? ad?.ad_id : undefined,
     });
   });
 }
@@ -170,10 +179,26 @@ function onEcho(prefix: string, event: MetaEvent) {
   }, 5000);
 }
 
+const fromAd = (r: Referral | undefined): r is Referral => Boolean(r && (r.source === "ADS" || r.ads_context_data || r.ad_id));
 function adNote(referral: Referral | undefined): string {
-  if (!referral || (referral.source !== "ADS" && !referral.ads_context_data)) return "";
+  if (!fromAd(referral)) return "";
   const title = referral.ads_context_data?.ad_title?.trim();
-  return `[from the ad${title ? `: «${title}»` : ""}] `;
+  const product = referral.ad_id ? adProductById(referral.ad_id) : undefined;
+  const known = product ? ` (this ad is for: ${product}; the customer wants this product)` : "";
+  return `[from the ad${title ? `: «${title}»` : ""}${known}] `;
+}
+
+// A customer with a chat already open who taps an ad: Meta sends the ad on its own (a "referral" event), then their
+// message. Kept a while so that message carries the ad, as on WhatsApp.
+const pendingAds = new Map<string, { referral: Referral; at: number }>();
+function adOf(customer: string, referral: Referral | undefined): Referral | undefined {
+  if (fromAd(referral)) {
+    pendingAds.delete(customer);
+    return referral;
+  }
+  const kept = pendingAds.get(customer);
+  pendingAds.delete(customer);
+  return kept && Date.now() - kept.at < 30 * 60_000 ? kept.referral : undefined;
 }
 
 function describeAttachment(a: Attachment, caption?: string): string {
@@ -338,7 +363,14 @@ async function ensureProfile(customer: string) {
       const p = useInstagramLogin() ? await igGraph<{ name?: string; username?: string }>("GET", fields) : await graph<{ name?: string; username?: string }>("GET", fields);
       saveContact(customer, p.name ?? "", p.username ?? "");
     } else {
-      const p = await graph<{ first_name?: string; last_name?: string }>("GET", `${id}?fields=first_name,last_name`);
+      // The profile itself needs a permission of its own; the chat's participants give the name with ours.
+      const p = await graph<{ first_name?: string; last_name?: string }>("GET", `${id}?fields=first_name,last_name`).catch(async () => {
+        const c = await graph<{ data?: { participants?: { data?: { id?: string; name?: string }[] } }[] }>(
+          "GET",
+          `${config.meta.pageId}/conversations?platform=messenger&user_id=${id}&fields=participants`,
+        );
+        return { first_name: c.data?.[0]?.participants?.data?.find((x) => x.id === id)?.name, last_name: undefined };
+      });
       saveContact(customer, [p.first_name, p.last_name].filter(Boolean).join(" "));
     }
   } catch (error) {
