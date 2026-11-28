@@ -133,6 +133,24 @@ function onCustomerEvent(prefix: string, event: MetaEvent) {
   });
 }
 
+// Instagram's echo carries another id than the one our send got back ("new_ig_dm_item:…" vs "ig_mid_item:…", both
+// base64 in Meta's own way); the message's number inside them is the same.
+function igMessageNumbers(mid: string): string[] {
+  const found = new Set<string>();
+  for (const s of [mid, mid.replace(/Z[A-D]/g, "")])
+    for (let offset = 0; offset < 4; offset++)
+      for (const m of Buffer.from(s.slice(offset), "base64").toString("latin1").matchAll(/\d{25,}/g)) found.add(m[0]);
+  return [...found];
+}
+const recentSent = db.prepare("SELECT wamid FROM messages WHERE customer = ? AND role = 'business' AND wamid IS NOT NULL AND created_at > ?");
+function sentByUs(customer: string, mid: string): boolean {
+  const numbers = igMessageNumbers(mid);
+  if (!numbers.length) return false;
+  // The thread's number is in every message of the chat: the same message has the same numbers, all of them.
+  const same = (other: string[]) => other.length === numbers.length && other.every((n) => numbers.includes(n));
+  return (recentSent.all(customer, Date.now() - 30 * 60_000) as { wamid: string }[]).some((r) => same(igMessageNumbers(r.wamid)));
+}
+
 // Our own sends come back as echoes too. Messenger says which app sent it; Instagram doesn't, so an echo whose id
 // we haven't saved a few seconds later was written by a person (Business Suite, the Instagram app).
 function onEcho(prefix: string, event: MetaEvent) {
@@ -147,6 +165,7 @@ function onEcho(prefix: string, event: MetaEvent) {
     : message.text?.trim() || "[empty message]";
   setTimeout(() => {
     if (db.prepare("SELECT 1 FROM messages WHERE wamid = ?").get(message.mid!)) return;
+    if (prefix === "ig:" && sentByUs(customer, message.mid!)) return;
     receiveStaffMessage({ customer, id: message.mid!, text, createdAt, from: prefix === "fb:" ? "Messenger" : "Instagram" });
   }, 5000);
 }
