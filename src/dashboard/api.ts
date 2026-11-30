@@ -42,7 +42,7 @@ import {
   staffStockLog,
   undoCash,
 } from "../staff.js";
-import { approveCount, countSheet, countStatus, listCounts, rejectCount, submitCount } from "../stockCount.js";
+import { addCountNote, approveCount, countPhotoPath, countSheet, countStatus, listCounts, rejectCount, submitCount, uploadCountPhoto } from "../stockCount.js";
 import { aiRepliesEnabled, channelRepliesEnabled, META_CHANNELS, setAiReplies, setChannelReplies, setTestNumbers, testNumbers } from "../settings.js";
 import {
   channelOf,
@@ -93,7 +93,7 @@ export const dashboardApi = express.Router();
 const smallJson = express.json({ limit: "1mb" });
 const uploadJson = express.json({ limit: "12mb" });
 dashboardApi.use((req, res, next) =>
-  (req.method === "POST" && (req.path === "/catalog" || req.path === "/staff/count" || req.path.startsWith("/playground") || req.path.endsWith("/send") || /^\/campaigns\/offers\/[^/]+\/photos$/.test(req.path)) ? uploadJson : smallJson)(req, res, next),
+  (req.method === "POST" && (req.path === "/catalog" || req.path === "/staff/count" || req.path === "/staff/count/photo" || req.path.startsWith("/playground") || req.path.endsWith("/send") || /^\/campaigns\/offers\/[^/]+\/photos$/.test(req.path)) ? uploadJson : smallJson)(req, res, next),
 );
 
 // --- Login: a signed cookie that expires; changing a password logs out whoever logged in with it. ---
@@ -1486,6 +1486,37 @@ dashboardApi.post("/staff/count", (req, res) => {
   }
   log("dashboard", `Libya warehouse count ${saved.id} sent by ${roleOf(res)}`);
   res.json({ ok: true, id: saved.id });
+});
+
+// A photo for the count, saved as soon as he takes it (the count and its notes then name it).
+dashboardApi.post("/staff/count/photo", (req, res) => {
+  const saved = uploadCountPhoto(req.body ?? {});
+  if (typeof saved === "string") {
+    res.status(400).json({ error: saved });
+    return;
+  }
+  res.json(saved);
+});
+
+// His count photos, shown back on his phone (he can't open the team's /media).
+dashboardApi.get("/staff/count/photo/:file", (req, res) => {
+  const full = countPhotoPath(`media/${req.params.file}`);
+  if (!full) {
+    res.status(404).end();
+    return;
+  }
+  res.sendFile(full, { maxAge: "7d" });
+});
+
+// A note added to the count waiting for the team.
+dashboardApi.post("/staff/count/note", (req, res) => {
+  const saved = addCountNote(req.body ?? {}, roleOf(res));
+  if (typeof saved === "string") {
+    res.status(400).json({ error: saved });
+    return;
+  }
+  log("dashboard", `note added to the Libya warehouse count by ${roleOf(res)}`);
+  res.json(saved);
 });
 
 // The team's side (outside /staff, so the employee gets 403): the counts with the system's numbers, approve, reject.

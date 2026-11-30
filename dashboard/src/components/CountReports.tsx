@@ -1,10 +1,11 @@
 // The team's side of the Libya warehouse count: per count, the system's number when it was sent next to his count and
-// the difference for every cell, the pieces he found that aren't on the list, his note and photos. Approving moves
+// the difference for every cell, the pieces he found that aren't on the list (with their photos), and his notes, each
+// with its photos and the color it is about (notes he added after sending are marked). Approving moves
 // each counted cell by its difference (orders saved since stay counted); rejecting changes nothing.
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { Check, ClipboardCheck, X } from "lucide-react";
+import { Check, ClipboardCheck, MessageSquare, X } from "lucide-react";
 import { api, mediaUrl, type StockCountReport } from "../api";
 import { Badge, Button, Card, Empty, ErrorNote } from "./ui";
 import { num, time } from "../format";
@@ -124,14 +125,38 @@ function Report({ count: c, open: openFirst }: { count: StockCountReport; open: 
 
           {c.extras.length > 0 && (
             <div>
-              <h4 className="mb-1 font-semibold text-warn">قطع لقاها ومش بالقائمة (ما بتنضاف للمخزون)</h4>
-              <ul className="flex flex-col gap-1 text-sm">
+              <h4 className="mb-1 font-semibold text-warn">قطع لقاها ومش بالقائمة (ما بتنضاف للمخزون، ضيفوها من «المخزون» إذا لازم)</h4>
+              <ul className="flex flex-col gap-2 text-sm">
                 {c.extras.map((e, n) => (
-                  <li key={n}>
-                    {e.product} · {e.color || "—"} · <span className="num">{e.size || "—"}</span> · <b className="num">{e.quantity ?? "؟"}</b> قطعة
+                  <li key={n} className="flex flex-col gap-1">
+                    <span>
+                      {e.product} · {e.color || "—"} · <span className="num">{e.size || "—"}</span> · <b className="num">{e.quantity ?? "؟"}</b> قطعة
+                    </span>
+                    {!!e.photos?.length && <Thumbs photos={e.photos} />}
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+          {(c.notes?.length ?? 0) > 0 && (
+            <div className="flex flex-col gap-2">
+              <h4 className="flex items-center gap-1.5 font-semibold">
+                <MessageSquare size={16} /> ملاحظاتو ({c.notes.length})
+              </h4>
+              {c.notes.map((n, i) => (
+                <div key={i} className="flex flex-col gap-1.5 rounded-xl bg-card-2 p-3 text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <b>{n.color ? `${n.product} · ${n.color}` : "ملاحظة عامة"}</b>
+                    {n.late && (
+                      <Badge tone="info">
+                        انضافت بعد الإرسال · <span className="ltr num">{time(n.at)}</span>
+                      </Badge>
+                    )}
+                  </div>
+                  {n.text && <p className="whitespace-pre-wrap">{n.text}</p>}
+                  {n.photos.length > 0 && <Thumbs photos={n.photos} />}
+                </div>
+              ))}
             </div>
           )}
           {c.note && (
@@ -140,15 +165,7 @@ function Report({ count: c, open: openFirst }: { count: StockCountReport; open: 
               <p className="whitespace-pre-wrap text-sm">{c.note}</p>
             </div>
           )}
-          {c.photos.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {c.photos.map((f) => (
-                <a key={f} href={mediaUrl(f)} target="_blank" rel="noreferrer">
-                  <img src={mediaUrl(f)} alt="" className="size-28 rounded-xl object-cover" />
-                </a>
-              ))}
-            </div>
-          )}
+          {c.photos.length > 0 && <Thumbs photos={c.photos} />}
 
           <ErrorNote error={approve.error ?? reject.error} />
           {c.status === "pending" && (
@@ -179,6 +196,18 @@ function Report({ count: c, open: openFirst }: { count: StockCountReport; open: 
         </>
       )}
     </Card>
+  );
+}
+
+function Thumbs({ photos }: { photos: string[] }) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      {photos.map((f) => (
+        <a key={f} href={mediaUrl(f)} target="_blank" rel="noreferrer">
+          <img src={mediaUrl(f)} alt="" loading="lazy" className="size-28 rounded-xl object-cover" />
+        </a>
+      ))}
+    </div>
   );
 }
 

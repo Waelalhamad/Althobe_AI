@@ -69,9 +69,19 @@ export type OpeningItem = { product: string; color: string; size: string; quanti
 // The Libya warehouse count (src/stockCount.ts). His sheet has no numbers; the team's report has them.
 export type CountSheetColor = { color: string; photos: string[]; sizes: string[] };
 export type CountSheetProduct = { product: string; about: string; colors: CountSheetColor[] };
-export type CountStatus = { id: number; at: number; status: "pending" | "approved" | "rejected"; decidedAt: number | null; reason: string } | null;
+// A note of his: on one color (product and color) or the whole count (both ''); late: added after he sent the count.
+export type CountNote = { text: string; product: string; color: string; photos: string[]; at: number; late?: boolean };
+export type CountStatus = {
+  id: number;
+  at: number;
+  status: "pending" | "approved" | "rejected";
+  decidedAt: number | null;
+  reason: string;
+  notes: CountNote[];
+  note: string;
+} | null;
 export type CountEntry = { product: string; color: string; size: string; counted: number | null };
-export type CountExtra = { product: string; color: string; size: string; quantity: number | null };
+export type CountExtra = { product: string; color: string; size: string; quantity: number | null; photos?: string[] };
 export type StockCountReport = {
   id: number;
   at: number;
@@ -79,8 +89,9 @@ export type StockCountReport = {
   status: "pending" | "approved" | "rejected";
   cells: { product: string; color: string; size: string; system: number; counted: number | null; now: number | null }[];
   extras: CountExtra[];
-  note: string;
+  note: string; // counts sent before notes: the one note and its photos
   photos: string[];
+  notes: CountNote[];
   decidedAt: number | null;
   reason: string;
 };
@@ -380,6 +391,8 @@ export type CatalogItem = {
 
 // URL of a stored photo/voice note (needs the login cookie).
 export const mediaUrl = (file: string) => `${BASE}/media/${file}`;
+// His count photos ("media/count-….jpg"), through his own route (he can't open /media).
+export const countPhotoUrl = (file: string) => `${BASE}/staff/count/photo/${file.replace(/^media\//, "")}`;
 
 export type ConversationDetail = {
   customer: string;
@@ -578,7 +591,9 @@ export const api = {
     post<CashRow>("/staff/cash", line),
   moveStaffCash: (move: { to: Account; amount: number; note: string }) => post<[CashRow, CashRow]>("/staff/cash/move", move),
   countSheet: () => request<{ sheet: CountSheetProduct[]; last: CountStatus }>("/staff/count"),
-  sendCount: (body: { counts: CountEntry[]; extras: CountExtra[]; note: string; photos: string[] }) => post<{ ok: true; id: number }>("/staff/count", body),
+  sendCount: (body: { counts: CountEntry[]; extras: CountExtra[]; notes: Omit<CountNote, "at">[] }) => post<{ ok: true; id: number }>("/staff/count", body),
+  uploadCountPhoto: (data: string) => post<{ file: string }>("/staff/count/photo", { data }),
+  addCountNote: (note: Omit<CountNote, "at">) => post<CountNote>("/staff/count/note", note),
   stockCounts: () => request<StockCountReport[]>("/stock-counts"),
   approveCount: (id: number) => post<{ changed: number }>(`/stock-counts/${id}/approve`),
   rejectCount: (id: number, reason: string) => post<{ ok: true }>(`/stock-counts/${id}/reject`, { reason }),

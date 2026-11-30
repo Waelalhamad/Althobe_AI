@@ -2,10 +2,13 @@
 // without seeing its numbers, and sends it. Nothing changes until the team approves it: then each counted cell
 // moves by (counted − what the shelf should have had when he sent it: available + pieces held by orders still on the
 // shelf), so orders saved in between stay counted.
-// He can't add, rename or delete anything: a piece missing from the list is a free-text line or the note, never a product.
+// He can't add, rename or delete anything: a piece missing from the list is a free-text line or a note, never a product.
+// His photos go up one by one as he takes them (uploadCountPhoto), so a page the phone closes while the camera is open
+// loses nothing already taken; the count and its notes then name them by path.
 import crypto from "node:crypto";
+import fs from "node:fs";
 import { listCatalog } from "./catalog.js";
-import { saveFile } from "./media.js";
+import { dataPath, saveFile } from "./media.js";
 import { db, listStock, onShelfHeld, stockName } from "./store.js";
 import { esc, notify } from "./telegram.js";
 import type { Role } from "./staff.js";
@@ -24,9 +27,16 @@ db.exec(`
     reason      TEXT    NOT NULL DEFAULT '' -- why the team rejected it
   );
 `);
+// His notes, each on its own with its photos, about one color or the whole count (note and photos above are the
+// single note of counts sent before).
+if (!(db.prepare("PRAGMA table_info(stock_counts)").all() as { name: string }[]).some((c) => c.name === "notes")) {
+  db.exec("ALTER TABLE stock_counts ADD COLUMN notes TEXT NOT NULL DEFAULT '[]'");
+}
 
 export type CountCell = { product: string; color: string; size: string; system: number; counted: number | null };
-export type CountExtra = { product: string; color: string; size: string; quantity: number | null };
+export type CountExtra = { product: string; color: string; size: string; quantity: number | null; photos?: string[] };
+// product and color: what the note is about ('' for the whole count); late: added after the count was sent.
+export type CountNote = { text: string; product: string; color: string; photos: string[]; at: number; late?: boolean };
 export type StockCount = {
   id: number;
   at: number;
@@ -36,6 +46,7 @@ export type StockCount = {
   extras: CountExtra[];
   note: string;
   photos: string[];
+  notes: CountNote[];
   decidedAt: number | null;
   reason: string;
 };
@@ -70,7 +81,19 @@ export function countSheet(): SheetProduct[] {
   return products;
 }
 
-type Raw = { id: number; at: number; by_role: Role; status: StockCount["status"]; cells: string; extras: string; note: string; photos: string; decided_at: number | null; reason: string };
+type Raw = {
+  id: number;
+  at: number;
+  by_role: Role;
+  status: StockCount["status"];
+  cells: string;
+  extras: string;
+  note: string;
+  photos: string;
+  notes: string;
+  decided_at: number | null;
+  reason: string;
+};
 const parse = (r: Raw): StockCount => ({
   id: r.id,
   at: r.at,
@@ -80,6 +103,7 @@ const parse = (r: Raw): StockCount => ({
   extras: JSON.parse(r.extras) as CountExtra[],
   note: r.note,
   photos: JSON.parse(r.photos) as string[],
+  notes: JSON.parse(r.notes) as CountNote[],
   decidedAt: r.decided_at,
   reason: r.reason,
 });
@@ -93,10 +117,13 @@ function getCount(id: number): StockCount | undefined {
   return r ? parse(r) : undefined;
 }
 
-// For his phone: whether a count is waiting for the team, and how the last one ended. Never the system's numbers.
+// For his phone: whether a count is waiting for the team, how the last one ended, and his notes on it. Never the
+// system's numbers.
 export function countStatus() {
   const last = listCounts(1)[0];
-  return last ? { id: last.id, at: last.at, status: last.status, decidedAt: last.decidedAt, reason: last.reason } : null;
+  return last
+    ? { id: last.id, at: last.at, status: last.status, decidedAt: last.decidedAt, reason: last.reason, notes: last.notes, note: last.note }
+    : null;
 }
 
 const text = (v: unknown, max: number) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, max);
@@ -107,10 +134,50 @@ const count = (v: unknown): number | null | undefined => {
 };
 
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const PHOTO_PATH = /^media\/count-[0-9a-f]{24}\.(jpg|png|webp)$/;
+const MAX_PHOTO = 6 * 1024 * 1024;
+
+// One photo he took for the count, saved as it is taken. Returns its path, or an error in Arabic.
+let uploads = { day: "", n: 0 };
+export function uploadCountPhoto(input: { data?: unknown }): { file: string } | string {
+  const m = /^data:(image\/[\w+.-]+);base64,(.+)$/s.exec(String(input.data ?? ""));
+  if (!m || !PHOTO_TYPES.includes(m[1]!)) return "الصورة لازم تكون jpg أو png";
+  const data = Buffer.from(m[2]!, "base64");
+  if (!data.length) return "الصورة فاضية، جرّب مرة تانية";
+  if (data.length > MAX_PHOTO) return "الصورة كبيرة كتير";
+  // A cap per day, so a stuck phone retrying in a loop can't fill the disk.
+  const day = new Date().toISOString().slice(0, 10);
+  if (uploads.day !== day) uploads = { day, n: 0 };
+  if (++uploads.n > 300) return "وصلت لحد الصور لليوم";
+  return { file: saveFile("media", `count-${crypto.randomBytes(12).toString("hex")}`, data, m[1]!) };
+}
+
+// The full path of one of his count photos (for his phone to show it back), or undefined.
+export function countPhotoPath(file: string): string | undefined {
+  if (!PHOTO_PATH.test(file)) return undefined;
+  const full = dataPath(file);
+  return full && fs.existsSync(full) ? full : undefined;
+}
+
+// Photo paths from his phone: only ones he uploaded, at most `max`. undefined: one isn't his.
+function photoList(v: unknown, max: number): string[] | undefined {
+  const list = [...new Set((Array.isArray(v) ? v : []).map((p) => String(p ?? "")))].slice(0, max);
+  return list.every((p) => countPhotoPath(p)) ? list : undefined;
+}
+
+// One note from his phone, or an error in Arabic (an empty one is skipped: null).
+function noteOf(v: unknown, at: number, late = false): CountNote | null | string {
+  const n = (v ?? {}) as Record<string, unknown>;
+  const photos = photoList(n.photos, 8);
+  if (!photos) return "في صورة ما انرفعت. شيلها وارفعها من جديد";
+  const note: CountNote = { text: String(n.text ?? "").trim().slice(0, 1500), product: text(n.product, 80), color: text(n.color, 60), photos, at };
+  if (late) note.late = true;
+  return note.text || note.photos.length ? note : null;
+}
 
 // He sends the count. Every cell must be one of ours; a blank one is "not counted". Returns an error in Arabic, or the id.
 export function submitCount(
-  input: { counts?: unknown; extras?: unknown; note?: unknown; photos?: unknown },
+  input: { counts?: unknown; extras?: unknown; notes?: unknown; note?: unknown; photos?: unknown },
   by: Role,
 ): { id: number } | string {
   if (db.prepare("SELECT 1 FROM stock_counts WHERE status = 'pending'").get()) return "في جرد مبعوت لسا ما راجعتو الإدارة. استنى ردّها";
@@ -124,22 +191,32 @@ export function submitCount(
     if (n === undefined) return `العدد لازم يكون رقم صحيح (${text(item?.product, 60)} ${text(item?.color, 30)} ${text(item?.size, 20)})`;
     given.set(k, n);
   }
+  const at = Date.now();
   const extras: CountExtra[] = [];
-  for (const e of ((Array.isArray(input.extras) ? input.extras : []) as Record<string, unknown>[]).slice(0, 50)) {
-    const line = { product: text(e?.product, 80), color: text(e?.color, 60), size: text(e?.size, 30), quantity: count(e?.quantity) ?? null };
-    if (line.color || line.size) extras.push(line);
+  for (const e of ((Array.isArray(input.extras) ? input.extras : []) as Record<string, unknown>[]).slice(0, 80)) {
+    const photos = photoList(e?.photos, 4);
+    if (!photos) return "في صورة ما انرفعت. شيلها وارفعها من جديد";
+    const line: CountExtra = { product: text(e?.product, 80), color: text(e?.color, 60), size: text(e?.size, 30), quantity: count(e?.quantity) ?? null };
+    if (photos.length) line.photos = photos;
+    if (line.color || line.size || photos.length) extras.push(line);
   }
-  const note = String(input.note ?? "").trim().slice(0, 3000);
-  const photos: string[] = [];
-  for (const p of ((Array.isArray(input.photos) ? input.photos : []) as unknown[]).slice(0, 4)) {
-    const m = /^data:(image\/[\w+.-]+);base64,(.+)$/s.exec(String(p ?? ""));
-    if (!m || !PHOTO_TYPES.includes(m[1]!)) return "الصورة لازم تكون jpg أو png";
-    const data = Buffer.from(m[2]!, "base64");
-    if (data.length > 4 * 1024 * 1024) return "الصورة كبيرة كتير";
-    photos.push(saveFile("media", `count-${crypto.randomBytes(12).toString("hex")}`, data, m[1]!));
+  const notes: CountNote[] = [];
+  for (const n of (Array.isArray(input.notes) ? input.notes : []).slice(0, 60)) {
+    const note = noteOf(n, at);
+    if (typeof note === "string") return note;
+    if (note) notes.push(note);
   }
+  // A page loaded before notes existed sends one note and its photos as data: kept as a note of the whole count.
+  const oldPhotos: string[] = [];
+  for (const p of (Array.isArray(input.photos) ? input.photos : []).slice(0, 4)) {
+    const up = uploadCountPhoto({ data: p });
+    if (typeof up === "string") return up;
+    oldPhotos.push(up.file);
+  }
+  const oldNote = String(input.note ?? "").trim().slice(0, 3000);
+  if (oldNote || oldPhotos.length) notes.push({ text: oldNote, product: "", color: "", photos: oldPhotos, at });
   const counted = [...given.values()].filter((n) => n !== null).length;
-  if (!counted && !extras.length && !note) return "ما في ولا عدد مكتوب";
+  if (!counted && !extras.length && !notes.length) return "ما في ولا عدد مكتوب";
 
   // What the shelf should have: what we sell plus the pieces of orders still on it (not picked up by Darb yet, and
   // returns handed back but not confirmed). Against available alone, a counted piece held for an order would be
@@ -152,21 +229,41 @@ export function submitCount(
     system: r.quantity + (held.get(key(r.product, r.color, r.size)) ?? 0),
     counted: given.get(key(r.product, r.color, r.size)) ?? null,
   }));
-  const at = Date.now();
   const id = Number(
     db
-      .prepare("INSERT INTO stock_counts (at, by_role, status, cells, extras, note, photos) VALUES (?, ?, 'pending', ?, ?, ?, ?)")
-      .run(at, by, JSON.stringify(cells), JSON.stringify(extras), note, JSON.stringify(photos)).lastInsertRowid,
+      .prepare("INSERT INTO stock_counts (at, by_role, status, cells, extras, note, photos, notes) VALUES (?, ?, 'pending', ?, ?, '', '[]', ?)")
+      .run(at, by, JSON.stringify(cells), JSON.stringify(extras), JSON.stringify(notes)).lastInsertRowid,
   );
   const differ = cells.filter((c) => c.counted !== null && c.counted !== c.system).length;
+  const photoCount = notes.reduce((n, x) => n + x.photos.length, 0) + extras.reduce((n, x) => n + (x.photos?.length ?? 0), 0);
   notify(
     "staff",
     `📋 <b>جرد مستودع ليبيا وصل</b>
-انعدّ ${counted} من ${cells.length} خانة · <b>${differ}</b> فيها فرق${extras.length ? ` · ${extras.length} قطعة مش بالقائمة` : ""}${note ? `
-📝 ${esc(note.slice(0, 300))}` : ""}
+انعدّ ${counted} من ${cells.length} خانة · <b>${differ}</b> فيها فرق${extras.length ? ` · ${extras.length} قطعة مش بالقائمة` : ""}${notes.length ? ` · ${notes.length} ملاحظة` : ""}${photoCount ? ` · ${photoCount} صورة` : ""}${notes
+      .slice(0, 5)
+      .map((n) => (n.text ? `\n📝 ${n.color ? `<b>${esc(`${n.product} ${n.color}`)}:</b> ` : ""}${esc(n.text.slice(0, 200))}` : ""))
+      .join("")}
 راجعو واعتمدو من اللوحة (موظف ليبيا ← الجرد).`,
   );
   return { id };
+}
+
+// A note he adds to the count he sent, while the team hasn't decided on it yet.
+export function addCountNote(input: unknown, by: Role): CountNote | string {
+  const c = db.prepare("SELECT * FROM stock_counts WHERE status = 'pending' ORDER BY id DESC LIMIT 1").get() as Raw | undefined;
+  if (!c) return "ما في جرد ناطر المراجعة. اكتب الملاحظة مع الجرد الجاي";
+  const note = noteOf(input, Date.now(), true);
+  if (typeof note === "string") return note;
+  if (!note) return "اكتب الملاحظة أو حط صورة";
+  const notes = parse(c).notes;
+  if (notes.length >= 100) return "كتير ملاحظات على هالجرد";
+  notes.push(note);
+  db.prepare("UPDATE stock_counts SET notes = ? WHERE id = ?").run(JSON.stringify(notes), c.id);
+  notify(
+    "staff",
+    `📝 <b>ملاحظة جديدة على جرد ليبيا</b>${by === "admin" ? " (من الإدارة)" : ""}${note.color ? `\n<b>${esc(`${note.product} ${note.color}`)}</b>` : ""}${note.text ? `\n${esc(note.text.slice(0, 500))}` : ""}${note.photos.length ? `\n📷 ${note.photos.length} صورة` : ""}`,
+  );
+  return note;
 }
 
 // The team approves: each counted cell still in stock moves by (counted − system when sent). Returns the cells changed.
