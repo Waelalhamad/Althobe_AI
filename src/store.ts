@@ -360,7 +360,7 @@ export function saveOrder(o: NewOrder): number {
     o.source ?? "ai", o.status ?? "new", now, now,
   );
   const id = Number(result.lastInsertRowid);
-  if ((o.status ?? "new") !== "cancelled") takeStock(id, o.items);
+  if ((o.status ?? "new") !== "cancelled") takeStock(id, o.items, false, "order");
   return id;
 }
 
@@ -404,12 +404,14 @@ export type OrderFields = Pick<NewOrder, "name" | "phone" | "city" | "address" |
 export function updateOrder(id: number, o: OrderFields): boolean {
   // Changed items (another color or size) move the stock with them.
   const before = stockState(id);
-  if (before?.applied) returnStock(id);
+  // Logged only when the pieces changed (an address fix gives back and takes the same pieces).
+  const moves = before && JSON.stringify(before.items) !== JSON.stringify(o.items) ? "order-edit" : undefined;
+  if (before?.applied) returnStock(id, moves);
   const changed =
     db
       .prepare("UPDATE orders SET name = ?, phone = ?, city = ?, address = ?, items = ?, total = ?, notes = ?, payment = ?, updated_at = ? WHERE id = ?")
       .run(o.name, o.phone, o.city, o.address, JSON.stringify(o.items), o.total, o.notes, o.payment ?? "", Date.now(), id).changes > 0;
-  if (before?.applied) takeStock(id, changed ? o.items : before.items);
+  if (before?.applied) takeStock(id, changed ? o.items : before.items, false, moves);
   return changed;
 }
 
@@ -419,14 +421,16 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 export function setOrderStatus(id: number, status: OrderStatus): boolean {
   const before = stockState(id);
   const changed = db.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?").run(status, Date.now(), id).changes > 0;
-  // A cancelled order gives its pieces back; un-cancelling takes them again (not once its return is in our hands:
-  // the pieces are back on the shelf).
+  // A cancelled order gives its pieces back while they are still on our shelf. Once Darb's courier took them they
+  // stay held until the warehouse has them in hand («استلمت الراجع»): never sold while in a Darb car. Un-cancelling
+  // takes them again (not once its return is in our hands: the pieces are back on the shelf).
   if (changed && before) {
-    if (status === "cancelled" && before.applied) returnStock(id);
-    else if (status !== "cancelled" && before.status === "cancelled" && !before.applied && !before.received) takeStock(id, before.items);
+    if (status === "cancelled" && before.applied) {
+      if (!pickedUp(id)) returnStock(id, "cancel");
+    } else if (status !== "cancelled" && before.status === "cancelled" && !before.applied && !before.received) takeStock(id, before.items, false, "order");
     // Delivered after all, though we marked its return received: the pieces are gone again.
     else if (status === "delivered" && before.received) {
-      if (!before.applied) takeStock(id, before.items);
+      if (!before.applied) takeStock(id, before.items, false, "order");
       db.prepare("UPDATE orders SET return_received_at = NULL, return_received_by = '', return_restocked = 0, return_pieces = 0 WHERE id = ?").run(id);
     }
   }
@@ -482,21 +486,124 @@ export function listStock(): StockRow[] {
   return rows.map((r) => ({ ...r, hidden: r.hidden === 1 }));
 }
 
-// Replaces one product's whole table (its colors and sizes).
-// A row without "hidden" keeps the flag its cell had (a dashboard page from before the flag).
-export function setProductStock(product: string, rows: { color: string; size: string; quantity: number; hidden?: boolean }[]) {
+// --- Every change to a stock cell, with why and by whom (Dec 2026) ---
+// kind: manual (the stock page, with a reason), new-cell / removed-cell (a color or size added or taken off the
+// table), count (a warehouse count approved), order (an order took its pieces), cancel (a cancel gave them back
+// before they left), order-edit (an order's pieces changed), return («استلمت الراجع» put them back).
+// before / after: the cell's quantity around the change, when the change knew it.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS stock_moves (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    at        INTEGER NOT NULL,
+    product   TEXT    NOT NULL,
+    color     TEXT    NOT NULL,
+    size      TEXT    NOT NULL,
+    delta     INTEGER NOT NULL,
+    before    INTEGER,
+    after     INTEGER,
+    kind      TEXT    NOT NULL,
+    reason    TEXT    NOT NULL DEFAULT '',
+    by        TEXT    NOT NULL DEFAULT '',
+    order_id  INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS stock_moves_product ON stock_moves (product, at);
+`);
+
+export type StockMoveKind = "manual" | "new-cell" | "removed-cell" | "count" | "order" | "cancel" | "order-edit" | "return";
+export type StockMove = {
+  id: number;
+  at: number;
+  product: string;
+  color: string;
+  size: string;
+  delta: number;
+  before: number | null;
+  after: number | null;
+  kind: StockMoveKind;
+  reason: string;
+  by: string;
+  orderId: number | null;
+};
+
+const insertMove = db.prepare(
+  "INSERT INTO stock_moves (at, product, color, size, delta, before, after, kind, reason, by, order_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+);
+export function recordMove(m: Omit<StockMove, "id" | "at" | "before" | "after" | "reason" | "by" | "orderId"> & Partial<StockMove>) {
+  if (!m.delta) return;
+  insertMove.run(m.at ?? Date.now(), m.product, m.color, m.size, m.delta, m.before ?? null, m.after ?? null, m.kind, m.reason ?? "", m.by ?? "", m.orderId ?? null);
+}
+
+export function listMoves(product: string | undefined, limit = 100): StockMove[] {
+  return db
+    .prepare(
+      `SELECT id, at, product, color, size, delta, before, after, kind, reason, by, order_id AS orderId FROM stock_moves
+       ${product ? "WHERE product = ?" : ""} ORDER BY id DESC LIMIT ?`,
+    )
+    .all(...(product ? [product, limit] : [limit])) as StockMove[];
+}
+
+// Sets a product's table to these exact numbers (no base: each cell moves to what is given), logged as a manual
+// change. Tests and one-off scripts; the stock page saves with saveProductStock.
+export function setProductStock(product: string, rows: { color: string; size: string; quantity: number; hidden?: boolean }[], by = "", reason = "") {
+  saveProductStock(product, rows, by, reason);
+}
+
+export const MANUAL_REASONS = ["بضاعة جديدة وصلت", "تصحيح بعد عدّ", "غلط بالإدخال", "قطعة تالفة أو ضايعة", "غير هيك"] as const;
+
+// The stock page saves a product's table. Quantities move by what the team changed on the page (typed − what the page
+// loaded), never by overwriting: an order taken while the page was open keeps its pieces off. A cell without "base"
+// (added on the page) is new. A clearance or hidden change alone moves no quantity. Each change is in stock_moves.
+// Cells missing from rows are taken off the table. Returns the cells whose quantity moved.
+export function saveProductStock(
+  product: string,
+  rows: { color: string; size: string; quantity: number; base?: number; hidden?: boolean }[],
+  by: string,
+  reason: string,
+): { color: string; size: string; before: number; after: number }[] {
   const now = Date.now();
-  const was = new Set(listStock().filter((r) => r.product === product && r.hidden).map((r) => `${r.color}|${r.size}`));
+  const current = new Map(listStock().filter((r) => r.product === product).map((r) => [`${r.color}|${r.size}`, r]));
+  const moved: { color: string; size: string; before: number; after: number }[] = [];
   db.exec("BEGIN");
   try {
-    db.prepare("DELETE FROM stock WHERE product = ?").run(product);
-    const insert = db.prepare("INSERT OR REPLACE INTO stock (product, color, size, quantity, updated_at, hidden) VALUES (?, ?, ?, ?, ?, ?)");
-    for (const r of rows) insert.run(product, r.color, r.size, Math.round(r.quantity), now, (r.hidden ?? was.has(`${r.color}|${r.size}`)) ? 1 : 0);
+    const keep = new Set<string>();
+    for (const r of rows) {
+      const k = `${r.color}|${r.size}`;
+      keep.add(k);
+      const was = current.get(k);
+      const typed = Math.round(r.quantity);
+      if (!was) {
+        db.prepare("INSERT INTO stock (product, color, size, quantity, updated_at, hidden) VALUES (?, ?, ?, ?, ?, ?)").run(
+          product, r.color, r.size, typed, now, r.hidden ? 1 : 0,
+        );
+        recordMove({ at: now, product, color: r.color, size: r.size, delta: typed, before: 0, after: typed, kind: "new-cell", reason, by });
+        if (typed) moved.push({ color: r.color, size: r.size, before: 0, after: typed });
+        continue;
+      }
+      // An old page (no base) still sends the whole number: what it typed against what is there now.
+      const delta = typed - Math.round(r.base ?? was.quantity);
+      const hidden = (r.hidden ?? was.hidden) ? 1 : 0;
+      if (delta) {
+        db.prepare("UPDATE stock SET quantity = quantity + ?, hidden = ?, updated_at = ? WHERE product = ? AND color = ? AND size = ?").run(
+          delta, hidden, now, product, r.color, r.size,
+        );
+        recordMove({ at: now, product, color: r.color, size: r.size, delta, before: was.quantity, after: was.quantity + delta, kind: "manual", reason, by });
+        moved.push({ color: r.color, size: r.size, before: was.quantity, after: was.quantity + delta });
+      } else if (hidden !== (was.hidden ? 1 : 0)) {
+        db.prepare("UPDATE stock SET hidden = ? WHERE product = ? AND color = ? AND size = ?").run(hidden, product, r.color, r.size);
+      }
+    }
+    for (const [k, was] of current) {
+      if (keep.has(k)) continue;
+      db.prepare("DELETE FROM stock WHERE product = ? AND color = ? AND size = ?").run(product, was.color, was.size);
+      recordMove({ at: now, product, color: was.color, size: was.size, delta: -was.quantity, before: was.quantity, after: 0, kind: "removed-cell", reason, by });
+      if (was.quantity) moved.push({ color: was.color, size: was.size, before: was.quantity, after: 0 });
+    }
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
   }
+  return moved;
 }
 
 // What the team writes about a product on the stock page (fabric, material, feel, season, care…), for the AI to
@@ -599,7 +706,7 @@ export function renameStockProduct(from: string, to: string, alsoInside?: () => 
   let orders = 0;
   db.exec("BEGIN");
   try {
-    for (const table of ["stock", "product_details", "stock_clearance", "stock_sale", "order_stock"]) db.prepare(`UPDATE ${table} SET product = ? WHERE product = ?`).run(to, from);
+    for (const table of ["stock", "product_details", "stock_clearance", "stock_sale", "order_stock", "stock_moves"]) db.prepare(`UPDATE ${table} SET product = ? WHERE product = ?`).run(to, from);
     const open = db.prepare("SELECT id, items FROM orders WHERE status IN ('new', 'confirmed')").all() as { id: number; items: string }[];
     const save = db.prepare("UPDATE orders SET items = ? WHERE id = ?");
     for (const o of open) {
@@ -797,7 +904,8 @@ function stockState(id: number): { items: OrderItem[]; status: OrderStatus; appl
 
 // hold: the order's cells are recorded again without taking them off the shelf (undoing a receive that only let the
 // hold go: those pieces were never added back).
-function takeStock(id: number, items: OrderItem[], hold = false) {
+// kind: what the move is logged as (none: not logged, the same pieces given back and taken again).
+function takeStock(id: number, items: OrderItem[], hold = false, kind?: StockMoveKind) {
   const rows = listStock();
   const update = db.prepare("UPDATE stock SET quantity = quantity - ?, updated_at = ? WHERE product = ? AND color = ? AND size = ?");
   const record = db.prepare("INSERT OR REPLACE INTO order_stock (order_id, idx, product, color, size, quantity) VALUES (?, ?, ?, ?, ?, ?)");
@@ -808,6 +916,7 @@ function takeStock(id: number, items: OrderItem[], hold = false) {
     record.run(id, idx, row.product, row.color, row.size, item.quantity);
     if (hold) return;
     update.run(item.quantity, Date.now(), row.product, row.color, row.size);
+    if (kind) recordMove({ product: row.product, color: row.color, size: row.size, delta: -item.quantity, before: row.quantity, after: row.quantity - item.quantity, kind, orderId: id });
     const before = row.quantity;
     row.quantity -= item.quantity;
     if (before > 0 && row.quantity <= 0) onStockOut?.(row);
@@ -816,10 +925,12 @@ function takeStock(id: number, items: OrderItem[], hold = false) {
 }
 
 // Gives back exactly what the order took (its rows in order_stock), whatever its items are called now.
-function returnStock(id: number) {
+function returnStock(id: number, kind?: StockMoveKind, by = "") {
   const taken = db.prepare("SELECT product, color, size, quantity FROM order_stock WHERE order_id = ?").all(id) as StockCell[];
   const update = db.prepare("UPDATE stock SET quantity = quantity + ?, updated_at = ? WHERE product = ? AND color = ? AND size = ?");
-  for (const t of taken) update.run(t.quantity, Date.now(), t.product, t.color, t.size);
+  for (const t of taken) {
+    if (update.run(t.quantity, Date.now(), t.product, t.color, t.size).changes && kind) recordMove({ ...t, delta: t.quantity, kind, by, orderId: id });
+  }
   db.prepare("DELETE FROM order_stock WHERE order_id = ?").run(id);
   db.prepare("UPDATE orders SET stock_applied = 0 WHERE id = ?").run(id);
 }
@@ -840,32 +951,62 @@ export function returnedAt(id: number): number | undefined {
     .get(id) as { at: number | null } | undefined;
   return row?.at ?? undefined;
 }
-const RETURN_STATUSES = "('released', 'returned', 'returning')";
+// Coming or came back at Darb. "cancelled" at Darb once its courier took it: the customer refused it, it is on its
+// way back (a shipment cancelled before pickup never left our shelf, see PICKED_UP_SQL).
+const RETURN_STATUSES = "('released', 'returned', 'returning', 'cancelled')";
 
-// What each open order holds, cell by cell (the stock page's "held"). back: the order's goods are coming or came back
-// (Darb says so) and the warehouse hasn't confirmed them yet: still held, shown apart.
+// The order's goods left our shelf: Darb's collection courier took them ("booked": «تم قبول طلبك من قبل … مندوب
+// تجميع»), and everything after. A shipment Darb cancelled before anyone took it (no "booked" in its timeline) never
+// left. SQL on the order as "o".
+// (darb_shipments is made by darbTrack.ts; without it, as in tests that don't load it, a cancelled shipment never left.)
+const PICKED_UP_SQL = () => {
+  const shipments = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'darb_shipments'").get();
+  const booked = shipments
+    ? "EXISTS (SELECT 1 FROM darb_shipments d, json_each(d.timeline) j WHERE d.id = o.darb_id AND j.value ->> 'type' = 'booked')"
+    : "0";
+  return `(o.darb_id IS NOT NULL AND COALESCE(o.darb_status, '') NOT IN ('', 'pending', 'deleted') AND (o.darb_status != 'cancelled' OR ${booked}))`;
+};
+export function pickedUp(id: number): boolean {
+  return (db.prepare(`SELECT ${PICKED_UP_SQL()} AS p FROM orders o WHERE o.id = ?`).get(id) as { p: number } | undefined)?.p === 1;
+}
+
+// A cancelled order whose shipment Darb's courier took after all (cancelled here while still pending at Darb): its
+// pieces left the shelf, so they are held again until the warehouse has them back. Called by the Darb sync when a
+// shipment moves from not-taken to taken.
+export function holdIfPickedUp(id: number): boolean {
+  const o = stockState(id);
+  if (!o || o.status !== "cancelled" || o.applied || o.received || !pickedUp(id)) return false;
+  takeStock(id, o.items, false, "order");
+  return true;
+}
+
+// What each order holds, cell by cell (the stock page's "held"): open orders, and pieces with Darb or back from it
+// that the warehouse hasn't confirmed yet (back: shown apart). A cancelled order holds what Darb's courier took until
+// «استلمت الراجع» (unless Darb delivered it after all: those pieces are sold).
 export function heldStock(): (StockCell & { orderId: number; back: boolean })[] {
   return (
     db
       .prepare(
-        `SELECT s.order_id AS orderId, s.product, s.color, s.size, s.quantity, COALESCE(o.darb_status, '') IN ${RETURN_STATUSES} AS back
+        `SELECT s.order_id AS orderId, s.product, s.color, s.size, s.quantity,
+           (o.status = 'cancelled' OR COALESCE(o.darb_status, '') IN ${RETURN_STATUSES}) AS back
          FROM order_stock s JOIN orders o ON o.id = s.order_id
-         WHERE o.status != 'cancelled' AND o.stock_applied = 1 AND (o.status IN ('new', 'confirmed') OR COALESCE(o.darb_status, '') IN ${RETURN_STATUSES})`,
+         WHERE o.stock_applied = 1 AND o.return_received_at IS NULL AND (
+           o.status IN ('new', 'confirmed') OR COALESCE(o.darb_status, '') IN ${RETURN_STATUSES}
+           OR (o.status = 'cancelled' AND COALESCE(o.darb_status, '') != 'completed'))`,
       )
       .all() as (StockCell & { orderId: number; back: number })[]
   ).map((h) => ({ ...h, back: h.back === 1 }));
 }
 
-// Pieces held by orders that are still on our shelf: not handed to Darb's courier yet (no shipment, or one Darb
-// hasn't picked up), plus returns Darb handed back that nobody confirmed yet. A warehouse count sees them, so it is
+// Pieces held by orders that are still on our shelf: open orders Darb's courier hasn't taken (no shipment, or one
+// not picked up), plus returns Darb handed back that nobody confirmed yet. A warehouse count sees them, so it is
 // compared with available + these (never available alone, or the same piece is sold twice).
 export function onShelfHeld(): Map<string, number> {
   const rows = db
     .prepare(
       `SELECT s.product, s.color, s.size, SUM(s.quantity) AS quantity FROM order_stock s JOIN orders o ON o.id = s.order_id
-       WHERE o.stock_applied = 1 AND o.status != 'cancelled' AND o.return_received_at IS NULL AND (
-         (o.status IN ('new', 'confirmed') AND (o.darb_id IS NULL OR COALESCE(o.darb_status, '') IN ('', 'pending', 'booked')))
-         OR o.darb_status = 'released')
+       WHERE o.stock_applied = 1 AND o.return_received_at IS NULL AND (
+         (o.status IN ('new', 'confirmed') AND NOT ${PICKED_UP_SQL()}) OR o.darb_status = 'released')
        GROUP BY s.product, s.color, s.size`,
     )
     .all() as StockCell[];
@@ -893,7 +1034,7 @@ export function receiveReturn(id: number, restock: boolean, by: string): { piece
       return "هالراجع متأكد استلامو من قبل";
     }
     if (o.stock_applied === 1) {
-      if (restock) returnStock(id);
+      if (restock) returnStock(id, "return", by);
       else {
         db.prepare("DELETE FROM order_stock WHERE order_id = ?").run(id);
         db.prepare("UPDATE orders SET stock_applied = 0 WHERE id = ?").run(id);
@@ -917,8 +1058,8 @@ export function undoReceiveReturn(id: number): true | string {
   db.exec("BEGIN");
   try {
     db.prepare("UPDATE orders SET return_received_at = NULL, return_received_by = '', return_restocked = 0, return_pieces = 0, updated_at = ? WHERE id = ?").run(Date.now(), id);
-    // Only what the receive let go (a cancelled order holds nothing).
-    if (o.status !== "cancelled" && o.stock_applied === 0 && o.return_pieces > 0) takeStock(id, JSON.parse(o.items) as OrderItem[], o.return_restocked !== 1);
+    // Only what the receive let go.
+    if (o.stock_applied === 0 && o.return_pieces > 0) takeStock(id, JSON.parse(o.items) as OrderItem[], o.return_restocked !== 1, "return");
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

@@ -31,6 +31,26 @@ const select = (where: string, ...params: number[]) =>
     .prepare(`SELECT id, customer, name, city, created_at, darb_ref FROM orders WHERE ${where} ORDER BY created_at`)
     .all(...params) as Row[];
 
+// Shipments made in Darb's app with no order here: their pieces never came off the stock, and if they come back
+// nobody knows what's in them. Each needs its order (Orders → new order, then link the shipment).
+const UNLINKED_DAYS = 14;
+function unlinkedSection(): string[] {
+  const rows = db
+    .prepare(
+      `SELECT reference, name, city, status, created_at FROM darb_shipments d
+       WHERE created_at > ? AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.darb_id = d.id) ORDER BY created_at`,
+    )
+    .all(Date.now() - UNLINKED_DAYS * 24 * HOUR) as { reference: string; name: string; city: string; status: string; created_at: number }[];
+  if (!rows.length) return [];
+  const more = rows.length > MAX_LINES ? [`… و${rows.length - MAX_LINES} كمان`] : [];
+  return [
+    "",
+    `<b>🧾 شحنات بدرب من غير طلب عنا، آخر ${UNLINKED_DAYS} يوم (${rows.length}): القطع ما انخصمت. اعملولها طلب واربطوها</b>`,
+    ...rows.slice(0, MAX_LINES).map((r) => `• <code>${esc(r.reference)}</code> ${esc(r.name)} · ${esc(r.city)} · ${esc(r.status)}`),
+    ...more,
+  ];
+}
+
 export function morningReport(): string {
   const parts = [
     ...section(`🕐 ناطرة تأكيد أكتر من ${WAITING_HOURS} ساعات`, select("status = 'new' AND created_at < ?", Date.now() - WAITING_HOURS * HOUR)),
@@ -38,15 +58,29 @@ export function morningReport(): string {
     ...section("⏳ متأخرة عند درب", select("status IN ('new', 'confirmed') AND darb_status = 'delayed'")),
     ...section("↩️ راجعة أو ملغية عند درب", select("status != 'cancelled' AND darb_status IN ('returning', 'cancelled')")),
     ...section("⚠️ ملغية عنا وانسلّمت عند درب", select("status = 'cancelled' AND darb_status = 'completed'")),
+    // Cancelled here but the shipment still lives at Darb: its courier may take it (or already has).
+    ...section(
+      "🚚 ملغية عنا وشحنتها لسا شغّالة عند درب (لغوها عند درب)",
+      select("status = 'cancelled' AND darb_status IN ('pending', 'booked', 'processing', 'on-branch', 'delayed', 'resent')"),
+    ),
+    // At Darb's returns office: someone has to go and get them.
+    ...section(
+      `📮 راجعة وقاعدة بمكتب رواجع درب من أكتر من ${RETURN_DAYS} أيام (روحو جيبوها)`,
+      select(
+        "darb_status = 'returned' AND darb_id IN (SELECT id FROM darb_shipments WHERE COALESCE(last_event_at, synced_at) < ?)",
+        Date.now() - RETURN_DAYS * 24 * HOUR,
+      ),
+    ),
     // Darb handed the goods back days ago and nobody pressed «استلمت الراجع»: the pieces are still held, so not sold.
     ...section(
       `📥 رجعت لعنا من أكتر من ${RETURN_DAYS} أيام وما حدا أكّد استلامها (القطع محجوزة)`,
       select(
-        `status != 'cancelled' AND stock_applied = 1 AND return_received_at IS NULL AND darb_status = 'released'
+        `stock_applied = 1 AND return_received_at IS NULL AND darb_status = 'released'
          AND darb_id IN (SELECT id FROM darb_shipments WHERE COALESCE(last_event_at, synced_at) < ?)`,
         Date.now() - RETURN_DAYS * 24 * HOUR,
       ),
     ),
+    ...unlinkedSection(),
   ];
   return parts.length ? `☀️ <b>شو واقف اليوم</b>\n${parts.join("\n")}` : "☀️ <b>شو واقف اليوم</b>\n✅ ما في شي واقف.";
 }

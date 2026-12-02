@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { AlertTriangle, Boxes, ImagePlus, Pencil, Loader2, Plus, Save, Trash2, X } from "lucide-react";
-import { api, mediaUrl, type CatalogItem, type StockProduct, type UnmatchedItem } from "../api";
+import { api, mediaUrl, type CatalogItem, type StockMove, type StockProduct, type UnmatchedItem } from "../api";
 import { prepareImage } from "../image";
 import { Badge, Button, Card, Empty, ErrorNote, PageHeader } from "../components/ui";
 import { ago, num } from "../format";
@@ -13,7 +13,20 @@ const inputClass = "rounded-xl border border-line bg-card-2 px-3 py-2 text-sm ou
 // A product's table while the team edits it: quantities as typed, by "color|size"; offer: the pieces marked for the
 // special price (النمر المكسرة), by the same key, and that price as typed.
 // hidden: the colors sold only to a customer who names them (never shown or offered).
-type Draft = { product: string; colors: string[]; sizes: string[]; q: Record<string, string>; offer?: string[]; offerPrice?: string; hidden?: string[] };
+// base: each saved cell's quantity when the page loaded it: saving moves a cell by what was typed − base, so an order
+// taken meanwhile is never undone.
+type Draft = {
+  product: string;
+  colors: string[];
+  sizes: string[];
+  q: Record<string, string>;
+  base?: Record<string, number>;
+  offer?: string[];
+  offerPrice?: string;
+  hidden?: string[];
+};
+
+const REASONS = ["بضاعة جديدة وصلت", "تصحيح بعد عدّ", "غلط بالإدخال", "قطعة تالفة أو ضايعة", "غير هيك"];
 
 const key = (color: string, size: string) => `${color}|${size}`;
 
@@ -23,6 +36,7 @@ function toDraft(p: StockProduct): Draft {
     colors: p.colors,
     sizes: p.sizes,
     q: Object.fromEntries(p.cells.map((c) => [key(c.color, c.size), String(c.quantity)])),
+    base: Object.fromEntries(p.cells.map((c) => [key(c.color, c.size), c.quantity])),
     offer: p.clearance?.cells.map((c) => key(c.color, c.size)) ?? [],
     offerPrice: p.clearance ? String(p.clearance.price) : "",
     hidden: p.colors.filter((c) => p.cells.some((x) => x.color === c && x.hidden)),
@@ -303,6 +317,8 @@ function ProductTable({ initial, saved, onCancel, onSaved }: { initial: Draft; s
   const [newColor, setNewColor] = useState("");
   const [newSizes, setNewSizes] = useState("");
   const [dirty, setDirty] = useState(!saved);
+  const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
   useEffect(() => {
     if (saved && !dirty) setD(toDraft(saved));
   }, [saved]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -323,11 +339,34 @@ function ProductTable({ initial, saved, onCancel, onSaved }: { initial: Draft; s
   const isHidden = (color: string) => (d.hidden ?? []).includes(color);
   const toggleHidden = (color: string) => change({ hidden: isHidden(color) ? (d.hidden ?? []).filter((c) => c !== color) : [...(d.hidden ?? []), color] });
 
+  // The quantities typed that differ from what was loaded (and saved cells taken off the table): these need a reason.
+  const base = d.base ?? {};
+  const inTable = new Set(d.colors.flatMap((c) => d.sizes.map((s) => key(c, s))));
+  const changes = [
+    ...d.colors.flatMap((color) =>
+      d.sizes.flatMap((size) => {
+        const was = base[key(color, size)];
+        const now = value(color, size);
+        return (was ?? 0) !== now ? [{ color, size, was: was ?? 0, now }] : [];
+      }),
+    ),
+    ...Object.entries(base)
+      .filter(([k, q]) => !inTable.has(k) && q !== 0)
+      .map(([k, q]) => {
+        const [color = "", size = ""] = k.split("|");
+        return { color, size, was: q, now: 0 };
+      }),
+  ];
+  const fullReason = [reason, note.trim()].filter(Boolean).join(": ");
+  const needsReason = changes.length > 0 && !reason;
+
   const save = useMutation({
     mutationFn: () =>
       api.saveStock(
         d.product.trim(),
-        d.colors.flatMap((color) => d.sizes.map((size) => ({ color, size, quantity: value(color, size), hidden: isHidden(color) }))),
+        d.colors.flatMap((color) =>
+          d.sizes.map((size) => ({ color, size, quantity: value(color, size), base: base[key(color, size)], hidden: isHidden(color) })),
+        ),
         {
           price: Number(d.offerPrice) || 0,
           cells: offered.map((k) => {
@@ -335,9 +374,13 @@ function ProductTable({ initial, saved, onCancel, onSaved }: { initial: Draft; s
             return { color, size };
           }),
         },
+        fullReason,
       ),
     onSuccess: () => {
       setDirty(false);
+      setReason("");
+      setNote("");
+      void queryClient.invalidateQueries({ queryKey: ["stock-moves", d.product] });
       void queryClient.invalidateQueries({ queryKey: ["stock"] });
       onSaved?.();
     },
@@ -409,12 +452,48 @@ function ProductTable({ initial, saved, onCancel, onSaved }: { initial: Draft; s
               إلغاء
             </Button>
           )}
-          <Button onClick={() => save.mutate()} disabled={!dirty || save.isPending || !d.product.trim() || !d.colors.length || !d.sizes.length}>
+          <Button
+            onClick={() => save.mutate()}
+            disabled={!dirty || needsReason || save.isPending || !d.product.trim() || !d.colors.length || !d.sizes.length}
+            title={needsReason ? "اختار سبب تغيير الأعداد تحت" : undefined}
+          >
             <Save size={16} /> احفظ
           </Button>
         </div>
       </div>
       <ErrorNote error={save.error ?? remove.error} />
+      {changes.length > 0 && (
+        <div className="flex flex-col gap-2 rounded-xl border border-primary/40 bg-primary/5 p-3 text-sm">
+          <div className="font-semibold">رح تتغيّر الأعداد ({num(changes.length)} خانة). ليش؟</div>
+          <div className="flex flex-wrap gap-1 text-xs">
+            {changes.map((c) => (
+              <Badge key={key(c.color, c.size)} tone={c.now > c.was ? "ok" : "bad"}>
+                {c.color} {c.size}: <span className="num">{c.was} ← {c.now} ({c.now > c.was ? "+" : ""}{c.now - c.was})</span>
+              </Badge>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {REASONS.map((r) => (
+              <button
+                key={r}
+                onClick={() => setReason(r)}
+                className={clsx("rounded-lg border px-3 py-1", reason === r ? "border-primary bg-primary text-white" : "border-line text-muted hover:text-fg")}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value.slice(0, 150))}
+            placeholder="تفاصيل (اختياري): مثلاً فاتورة المورد، مين عدّ…"
+            className={clsx(inputClass, "w-full")}
+          />
+          <p className="text-xs text-muted">
+            بينحسب الفرق بس (اللي كتبتو ناقص اللي كان لما فتحت الصفحة): إذا إجا طلب وانت عم تعدّل، خصمو بيضل. وكل تغيير بينكتب بالسجل تحت.
+          </p>
+        </div>
+      )}
 
       {d.colors.length > 0 && d.sizes.length > 0 && (
         <div className="overflow-x-auto">
@@ -544,14 +623,76 @@ function ProductTable({ initial, saved, onCancel, onSaved }: { initial: Draft; s
         </div>
       )}
 
+      {saved && <StockHistory product={saved.product} />}
       {saved && <ProductSale product={saved.product} saved={saved.sale ?? null} />}
       {saved && <ProductDetails product={saved.product} saved={saved.details ?? ""} />}
       {saved && <BulkPhotos product={saved.product} />}
 
       <p className="text-xs text-muted">
-        الرقم هو الباقي للبيع: الطلبات يلي انسجلت انقصت منو. "+N بطلبات" يعني في N قطعة بطلبات لسا ما انبعتت (موجودة عندكن بس محجوزة)، فلما تعدّو
-        البضاعة اطرحوها. فاضي أو 0 يعني خلص.
+        الرقم هو الباقي للبيع: الطلبات يلي انسجلت انقصت منو. "+N بطلبات" يعني في N قطعة بطلبات مفتوحة (محجوزة). "+N راجعة" يعني قطع مع درب
+        راجعة أو بمكتبها، بترجع للبيع بس لما تكبسو «استلمت الراجع». فاضي أو 0 يعني خلص.
       </p>
     </Card>
+  );
+}
+
+const MOVE_LABEL: Record<StockMove["kind"], string> = {
+  manual: "تعديل يدوي",
+  "new-cell": "خانة جديدة",
+  "removed-cell": "خانة انشالت",
+  count: "جرد",
+  order: "طلب",
+  cancel: "إلغاء طلب",
+  "order-edit": "تعديل طلب",
+  return: "راجع انستلم",
+};
+
+// Every change to the product's stock, newest first: who, why, and the number before and after.
+function StockHistory({ product }: { product: string }) {
+  const [open, setOpen] = useState(false);
+  const [onlyManual, setOnlyManual] = useState(false);
+  const q = useQuery({ queryKey: ["stock-moves", product], queryFn: () => api.stockMoves(product, 300), enabled: open });
+  const moves = (q.data?.moves ?? []).filter((m) => !onlyManual || !["order", "cancel", "order-edit"].includes(m.kind));
+  return (
+    <div className="rounded-xl border border-line p-3">
+      <button onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 text-sm font-semibold">
+        <Boxes size={16} /> سجل الحركة {open ? "▲" : "▼"}
+      </button>
+      {open && (
+        <div className="mt-2 flex flex-col gap-2">
+          <label className="flex items-center gap-2 text-xs text-muted">
+            <input type="checkbox" checked={onlyManual} onChange={(e) => setOnlyManual(e.target.checked)} /> بلا الطلبات (بس التعديلات والجرد والرواجع)
+          </label>
+          <ErrorNote error={q.error} />
+          {q.isLoading && <Loader2 size={16} className="animate-spin" />}
+          {q.data && !moves.length && <p className="text-xs text-muted">لسا ما في حركة مسجّلة (السجل بلّش من هالتحديث).</p>}
+          <ul className="flex max-h-80 flex-col divide-y divide-line overflow-y-auto text-xs">
+            {moves.map((m) => (
+              <li key={m.id} className="flex flex-wrap items-center gap-2 py-1.5">
+                <span className="text-muted">{ago(m.at)}</span>
+                <Badge tone={m.delta > 0 ? "ok" : "bad"}>
+                  <span className="num">
+                    {m.delta > 0 ? "+" : ""}
+                    {m.delta}
+                  </span>
+                </Badge>
+                <span className="font-semibold">
+                  {m.color} · <span className="num">{m.size}</span>
+                </span>
+                <span>{MOVE_LABEL[m.kind]}</span>
+                {m.orderId && <span className="text-muted">طلب #{m.orderId}</span>}
+                {m.before !== null && m.after !== null && (
+                  <span className="num text-muted">
+                    {m.before} ← {m.after}
+                  </span>
+                )}
+                {m.reason && <span className="text-muted">«{m.reason}»</span>}
+                {m.by && <span className="text-muted">{m.by}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }

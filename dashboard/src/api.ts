@@ -256,6 +256,22 @@ export type StockProduct = {
   updatedAt: number;
 };
 
+// One change to a stock cell (the stock page's history).
+export type StockMove = {
+  id: number;
+  at: number;
+  product: string;
+  color: string;
+  size: string;
+  delta: number;
+  before: number | null;
+  after: number | null;
+  kind: "manual" | "new-cell" | "removed-cell" | "count" | "order" | "cancel" | "order-edit" | "return";
+  reason: string;
+  by: string;
+  orderId: number | null;
+};
+
 // An item of an open order that took no stock (its name fits no product, or that product has no such color/size).
 export type UnmatchedItem = { orderId: number; status: string; item: { product?: string; color: string; size: string; quantity: number } };
 
@@ -634,10 +650,16 @@ export const api = {
     request<{ products: StockProduct[]; suggestions: { product: string; colors: string[] }[]; unmatched: UnmatchedItem[] }>("/stock"),
   saveStock: (
     product: string,
-    cells: { color: string; size: string; quantity: number; hidden: boolean }[],
-    clearance?: { price: number; cells: { color: string; size: string }[] },
+    cells: { color: string; size: string; quantity: number; base?: number; hidden: boolean }[],
+    clearance: { price: number; cells: { color: string; size: string }[] } | undefined,
+    reason: string,
   ) =>
-    request(`/stock/${encodeURIComponent(product)}`, { method: "PUT", body: JSON.stringify({ cells, clearance }) }),
+    request<{ ok: true; moved: { color: string; size: string; before: number; after: number }[] }>(`/stock/${encodeURIComponent(product)}`, {
+      method: "PUT",
+      body: JSON.stringify({ cells, clearance, reason }),
+    }),
+  stockMoves: (product?: string, limit = 100) =>
+    request<{ moves: StockMove[]; reasons: string[] }>(`/stock/moves?limit=${limit}${product ? `&product=${encodeURIComponent(product)}` : ""}`),
   checkStock: (items: OrderItem[]) => post<{ missing: string[] }>("/stock/check", { items }),
   saveSale: (product: string, percent: number | null, label: string) =>
     request(`/stock/${encodeURIComponent(product)}/sale`, { method: "PUT", body: JSON.stringify({ percent, label }) }),
@@ -694,7 +716,7 @@ export const api = {
   orderDraft: (customer: string) => post<OrderInput>(`/conversations/${encodeURIComponent(customer)}/order-draft`),
   setOrderAsked: (id: number, asked: boolean) => post<{ ok: boolean }>(`/orders/${id}/asked`, { asked }),
   setOrderStatus: (id: number, status: OrderStatus) =>
-    request(`/orders/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+    request<{ ok: true; held: boolean }>(`/orders/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
   catalog: () => request<CatalogItem[]>("/catalog"),
   addPhoto: (photo: { product: string; name: string; description: string; mime: string; data: string }) =>
     post<CatalogItem>("/catalog", photo),

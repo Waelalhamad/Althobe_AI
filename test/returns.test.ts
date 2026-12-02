@@ -77,7 +77,7 @@ test("the count compares the shelf with available + pieces of orders still on it
   ]);
   const notSent = order("أسود", "56"); // on the shelf, waiting for Darb
   const booked = order("أسود", "56");
-  darb(booked, "booked"); // Darb hasn't picked it up
+  darb(booked, "booked"); // «تم قبول طلبك من قبل … مندوب تجميع»: Darb's collection courier took it
   const onWay = order("أسود", "56");
   darb(onWay, "on-branch"); // left with the courier
   const back = order("أسود", "58");
@@ -85,12 +85,12 @@ test("the count compares the shelf with available + pieces of orders still on it
   assert.equal(qty("أسود", "56"), 0);
   assert.equal(qty("أسود", "58"), 2);
   const shelf = onShelfHeld();
-  assert.equal(shelf.get(`${SET}|أسود|56`), 2); // not the one on its way
+  assert.equal(shelf.get(`${SET}|أسود|56`), 1); // not the ones taken by Darb
   assert.equal(shelf.get(`${SET}|أسود|58`), 1);
   assert.equal(notSent > 0, true);
 
-  // The warehouse counts what is really there: 2 black 56 (both still waiting) and 3 black 58 (with the return).
-  const sent = submitCount({ counts: [{ product: SET, color: "أسود", size: "56", counted: 2 }, { product: SET, color: "أسود", size: "58", counted: 3 }] }, "staff");
+  // The warehouse counts what is really there: 1 black 56 (the one still waiting) and 3 black 58 (with the return).
+  const sent = submitCount({ counts: [{ product: SET, color: "أسود", size: "56", counted: 1 }, { product: SET, color: "أسود", size: "58", counted: 3 }] }, "staff");
   assert.ok(typeof sent === "object", String(sent));
   assert.deepEqual(approveCount(sent.id), { changed: 0 }); // nothing to change: no piece sold twice
   assert.equal(qty("أسود", "56"), 0);
@@ -100,7 +100,7 @@ test("the count compares the shelf with available + pieces of orders still on it
   assert.equal(qty("أسود", "58"), 3);
 
   // One black 56 missing from the shelf: available goes down by one (below zero means an order can't be filled).
-  const again = submitCount({ counts: [{ product: SET, color: "أسود", size: "56", counted: 1 }] }, "staff");
+  const again = submitCount({ counts: [{ product: SET, color: "أسود", size: "56", counted: 0 }] }, "staff");
   assert.ok(typeof again === "object", String(again));
   approveCount(again.id);
   assert.equal(qty("أسود", "56"), -1);
@@ -131,4 +131,100 @@ test("the returns list: handed back and held → awaiting; before the button →
   const after = await incomingReturns();
   assert.equal(after.find((r) => r.orderId === fresh)?.awaiting, false);
   assert.ok(after.find((r) => r.orderId === fresh)?.receivedAt);
+});
+
+test("a cancel gives the pieces back only while they are on our shelf; taken by Darb, they wait for «استلمت الراجع»", async () => {
+  await import("../src/darbTrack.ts");
+  const { pickedUp } = await import("../src/store.ts");
+  setProductStock(SET, [{ color: "رمادي", size: "60", quantity: 5 }]);
+  const ship = (id: number, status: string, types: string[]) => {
+    db.prepare("DELETE FROM darb_shipments WHERE id = ?").run(`d${id}`);
+    db.prepare("INSERT INTO darb_shipments (id, reference, status, created_at, synced_at, timeline) VALUES (?, ?, ?, ?, ?, ?)").run(
+      `d${id}`, `SH${id}`, status, 1, 1, JSON.stringify(types.map((type, i) => ({ type, text: type, at: i + 1 }))),
+    );
+    darb(id, status);
+  };
+
+  // Still waiting at Darb (pending): cancelling puts it back for sale.
+  const waiting = order("رمادي", "60");
+  ship(waiting, "pending", ["info"]);
+  assert.equal(pickedUp(waiting), false);
+  setOrderStatus(waiting, "cancelled");
+  assert.equal(qty("رمادي", "60"), 5);
+
+  // On the road with Darb: cancelled here, still held (shown as coming back) until the warehouse has it.
+  const onRoad = order("رمادي", "60", 2);
+  ship(onRoad, "delayed", ["info", "booked", "accepted", "delayed"]);
+  setOrderStatus(onRoad, "cancelled");
+  assert.equal(qty("رمادي", "60"), 3);
+  assert.equal(heldBy(onRoad)[0]?.back, true);
+  assert.equal(onShelfHeld().get(`${SET}|رمادي|60`) ?? 0, 0); // not on the shelf: a count doesn't expect it
+  ship(onRoad, "released", ["info", "booked", "cancelled", "returning", "released"]);
+  assert.equal(onShelfHeld().get(`${SET}|رمادي|60`), 2); // handed back: on the shelf, still held
+  assert.deepEqual(receiveReturn(onRoad, true, "موظف ليبيا"), { pieces: 2 });
+  assert.equal(qty("رمادي", "60"), 5);
+  // Undo the receive of a cancelled order: held again.
+  assert.equal(undoReceiveReturn(onRoad), true);
+  assert.equal(qty("رمادي", "60"), 3);
+  receiveReturn(onRoad, true, "x");
+  assert.equal(qty("رمادي", "60"), 5);
+
+  // Darb cancelled it before anyone took it (no "booked"): never left the shelf.
+  const neverLeft = order("رمادي", "60");
+  ship(neverLeft, "cancelled", ["info", "cancelled"]);
+  assert.equal(pickedUp(neverLeft), false);
+  assert.equal(onShelfHeld().get(`${SET}|رمادي|60`), 1);
+  // Darb cancelled it after its courier took it (the customer refused): coming back, not on the shelf.
+  ship(neverLeft, "cancelled", ["info", "booked", "delayed", "cancelled"]);
+  assert.equal(pickedUp(neverLeft), true);
+  assert.equal(heldBy(neverLeft)[0]?.back, true);
+  assert.equal(onShelfHeld().get(`${SET}|رمادي|60`) ?? 0, 0);
+});
+
+test("cancelled while waiting at Darb, then Darb's courier takes it anyway: held again", async () => {
+  const { holdIfPickedUp } = await import("../src/store.ts");
+  setProductStock(SET, [{ color: "زيتي", size: "62", quantity: 2 }]);
+  const id = order("زيتي", "62");
+  darb(id, "pending");
+  setOrderStatus(id, "cancelled");
+  assert.equal(qty("زيتي", "62"), 2);
+  assert.equal(holdIfPickedUp(id), false); // still pending
+  darb(id, "booked");
+  assert.equal(holdIfPickedUp(id), true);
+  assert.equal(qty("زيتي", "62"), 1);
+  assert.equal(holdIfPickedUp(id), false); // once
+  assert.equal(heldBy(id)[0]?.back, true);
+});
+
+test("the stock page moves a cell by what was changed, never undoing an order taken meanwhile; each change is logged", async () => {
+  const { saveProductStock, listMoves } = await import("../src/store.ts");
+  setProductStock(SET, [
+    { color: "كحلي", size: "56", quantity: 10 },
+    { color: "كحلي", size: "58", quantity: 4 },
+  ]);
+  // The page loaded 10 and 4. An order takes a 56 while it is open.
+  order("كحلي", "56");
+  assert.equal(qty("كحلي", "56"), 9);
+  // The team adds 5 new pieces to 56 (typed 15 over the 10 it saw) and only marks 58 hidden.
+  const moved = saveProductStock(
+    SET,
+    [
+      { color: "كحلي", size: "56", quantity: 15, base: 10 },
+      { color: "كحلي", size: "58", quantity: 4, base: 4, hidden: true },
+    ],
+    "الإدارة",
+    "بضاعة جديدة وصلت",
+  );
+  assert.equal(qty("كحلي", "56"), 14); // 9 + 5: the order's piece stays off
+  assert.equal(qty("كحلي", "58"), 4);
+  assert.equal(listStock().find((r) => r.color === "كحلي" && r.size === "58")!.hidden, true);
+  assert.deepEqual(moved, [{ color: "كحلي", size: "56", before: 9, after: 14 }]);
+  const log = listMoves(SET).filter((m) => m.color === "كحلي");
+  assert.equal(log[0]!.kind, "manual");
+  assert.equal(log[0]!.delta, 5);
+  assert.equal(log[0]!.reason, "بضاعة جديدة وصلت");
+  assert.ok(log.some((m) => m.kind === "order" && m.delta === -1));
+  // A clearance-only save (same numbers) moves nothing.
+  assert.deepEqual(saveProductStock(SET, [{ color: "كحلي", size: "56", quantity: 14, base: 14 }, { color: "كحلي", size: "58", quantity: 4, base: 4 }], "الإدارة", ""), []);
+  assert.equal(qty("كحلي", "56"), 14);
 });

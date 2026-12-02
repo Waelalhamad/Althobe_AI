@@ -343,7 +343,7 @@ export async function incomingReturns(): Promise<IncomingReturn[]> {
        FROM orders o JOIN darb_shipments d ON d.id = o.darb_id
        WHERE (o.status = 'cancelled' AND d.status NOT IN ('completed', 'released'))
           OR d.status IN ('returning', 'cancelled')
-          OR (d.status = 'released' AND o.status != 'cancelled' AND o.stock_applied = 1 AND o.return_received_at IS NULL)
+          OR (d.status = 'released' AND o.stock_applied = 1 AND o.return_received_at IS NULL)
           OR (d.status IN ('returned', 'released') AND COALESCE(o.return_received_at, d.last_event_at, d.synced_at) > ?)
        ORDER BY COALESCE(d.last_event_at, d.synced_at) DESC`,
     )
@@ -376,7 +376,7 @@ export async function incomingReturns(): Promise<IncomingReturn[]> {
       since: r.last_event_at ?? r.synced_at,
       back: r.d_status === "released" || r.d_status === "returned",
       // Handed back to us by Darb, its pieces still held: someone must confirm it's in hand («استلمت الراجع»).
-      awaiting: r.d_status === "released" && r.status !== "cancelled" && r.stock_applied === 1 && r.return_received_at === null,
+      awaiting: r.d_status === "released" && r.stock_applied === 1 && r.return_received_at === null,
       // Handed back before the button: on the shelf and counted already, so it only lets its hold go.
       old: (r.last_event_at ?? r.synced_at) < returnsButtonFrom(),
       receivedAt: r.return_received_at,

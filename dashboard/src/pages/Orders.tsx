@@ -561,7 +561,11 @@ function OrderCard({ o, darb, redirect, marked }: { o: Order; darb: boolean; red
   const queryClient = useQueryClient();
   const update = useMutation({
     mutationFn: (status: OrderStatus) => api.setOrderStatus(o.id, status),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["orders"] }),
+    onSuccess: (r) => {
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+      if (r.held)
+        window.alert("الطلب انلغى. بضاعتو مع درب، فالقطع ما رجعت للبيع: بتضل محجوزة لحتى توصل لعندكن وتكبسو «استلمت الراجع».");
+    },
   });
   const current = STATUSES.find((s) => s.id === o.status);
   const [editing, setEditing] = useState(false);

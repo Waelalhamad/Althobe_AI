@@ -4,7 +4,7 @@
 // An order sent before the integration is linked to its shipment by the shipment's number.
 import { config } from "./config.js";
 import { darb, intlPhone } from "./darb.js";
-import { db, setOrderStatus, type OrderStatus } from "./store.js";
+import { db, holdIfPickedUp, setOrderStatus, type OrderStatus } from "./store.js";
 import { log } from "./scheduler.js";
 import { esc, notify, notifyError } from "./telegram.js";
 
@@ -200,6 +200,7 @@ type Change = { row: DarbShipmentRow; before?: DarbShipmentRow };
 function save(shipments: Shipment[]): Change[] {
   const changes: Change[] = [];
   const delivered: number[] = [];
+  const pickedAfterCancel: number[] = [];
   db.exec("BEGIN");
   try {
     for (const s of shipments) {
@@ -232,6 +233,8 @@ function save(shipments: Shipment[]): Change[] {
           row.status,
         );
         if (row.status === "completed" && (o.status === "new" || o.status === "confirmed")) delivered.push(o.id);
+        // Cancelled here while still waiting at Darb, and its courier took it anyway: the pieces left the shelf.
+        if (o.status === "cancelled" && ["", "pending"].includes(o.darb_status ?? "") && row.status !== o.darb_status) pickedAfterCancel.push(o.id);
       }
     }
     db.exec("COMMIT");
@@ -240,6 +243,11 @@ function save(shipments: Shipment[]): Change[] {
     throw error;
   }
   for (const id of delivered) setOrderStatus(id, "delivered");
+  for (const id of pickedAfterCancel) {
+    if (!holdIfPickedUp(id)) continue;
+    log("darb", `order #${id} was cancelled but Darb's courier took its shipment: its pieces are held until the return is received`);
+    void notify("order", `⚠️ الطلب #${id} ملغي عنا، بس مندوب درب أخد الشحنة. القطع انحجزت لحتى ترجع وتكبسو «استلمت الراجع». لغوا الشحنة عند درب.`);
+  }
   return changes;
 }
 

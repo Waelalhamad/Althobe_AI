@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { listCatalog } from "./catalog.js";
 import { dataPath, saveFile } from "./media.js";
-import { db, listStock, onShelfHeld, stockName } from "./store.js";
+import { db, listStock, onShelfHeld, recordMove, stockName } from "./store.js";
 import { esc, notify } from "./telegram.js";
 import type { Role } from "./staff.js";
 
@@ -278,7 +278,10 @@ export function approveCount(id: number): { changed: number } | string {
     const update = db.prepare("UPDATE stock SET quantity = quantity + ?, updated_at = ? WHERE product = ? AND color = ? AND size = ?");
     for (const cell of c.cells) {
       if (cell.counted === null || cell.counted === cell.system) continue;
-      changed += Number(update.run(cell.counted - cell.system, at, cell.product, cell.color, cell.size).changes);
+      const moved = Number(update.run(cell.counted - cell.system, at, cell.product, cell.color, cell.size).changes);
+      changed += moved;
+      if (moved)
+        recordMove({ at, product: cell.product, color: cell.color, size: cell.size, delta: cell.counted - cell.system, kind: "count", reason: `جرد #${id}`, by: "الإدارة" });
     }
     db.prepare("UPDATE stock_counts SET status = 'approved', decided_at = ? WHERE id = ?").run(at, id);
     db.exec("COMMIT");

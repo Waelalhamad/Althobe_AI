@@ -53,7 +53,10 @@ import {
   listStock,
   setClearance,
   setProductDetails,
-  setProductStock,
+  saveProductStock,
+  listMoves,
+  MANUAL_REASONS,
+  pickedUp,
   stockName,
   heldStock,
   onShelfHeld,
@@ -883,10 +886,12 @@ dashboardApi.patch("/orders/:id", (req, res) => {
     res.status(400).json({ error: "Unknown order or status" });
     return;
   }
-  log("dashboard", `order #${req.params.id} marked ${status}`);
+  // Cancelled once Darb's courier took it: the pieces stay held until «استلمت الراجع» (the page says so).
+  const held = status === "cancelled" && pickedUp(Number(req.params.id));
+  log("dashboard", `order #${req.params.id} marked ${status}${held ? " (pieces with Darb: held until the return is received)" : ""}`);
   // A cancelled order whose shipment is out: someone in the same city may take it instead (Telegram).
   if (status === "cancelled") void tellRedirectChance(Number(req.params.id), true).catch(() => {});
-  res.json({ ok: true });
+  res.json({ ok: true, held });
 });
 
 // "We asked the customer" by hand (a call, a message from another phone), or taken off.
@@ -1022,9 +1027,11 @@ dashboardApi.put("/stock/:product", (req, res) => {
       color: String(c?.color ?? "").trim().slice(0, 60),
       size: String(c?.size ?? "").trim().slice(0, 20),
       quantity: Number(c?.quantity),
+      // What the page loaded for this cell: the change is typed − base (none: a cell added on the page).
+      base: c?.base === undefined || c?.base === null ? undefined : Number(c.base),
       hidden: typeof c?.hidden === "boolean" ? c.hidden : undefined,
     }))
-    .filter((c) => c.color && c.size && Number.isFinite(c.quantity) && Math.abs(c.quantity) < 100_000)
+    .filter((c) => c.color && c.size && Number.isFinite(c.quantity) && Math.abs(c.quantity) < 100_000 && (c.base === undefined || Number.isFinite(c.base)))
     .filter((c) => {
       const key = `${stockName(c.color)}|${stockName(c.size)}`;
       if (seen.has(key)) return false;
@@ -1049,14 +1056,31 @@ dashboardApi.put("/stock/:product", (req, res) => {
     res.status(400).json({ error: "سعر العرض مو مظبوط" });
     return;
   }
-  setProductStock(product, rows);
+  // A quantity change says why (new goods, a count...); a clearance or hidden change alone needs none.
+  const reasonOf = String(req.body?.reason ?? "").trim().slice(0, 200);
+  const known = new Map(listStock().filter((r) => r.product === product).map((r) => [`${r.color}|${r.size}`, r.quantity]));
+  const movesQuantity =
+    rows.some((r) => (r.base === undefined ? (known.get(`${r.color}|${r.size}`) ?? 0) !== r.quantity : r.base !== r.quantity)) ||
+    [...known.keys()].some((k) => !rows.some((r) => `${r.color}|${r.size}` === k));
+  if (movesQuantity && !reasonOf) {
+    res.status(400).json({ error: "اكتب سبب تغيير الأعداد" });
+    return;
+  }
+  const moved = saveProductStock(product, rows, "الإدارة", reasonOf);
   if (offer) setClearance(product, offerPrice, offerCells);
   log(
     "dashboard",
-    `stock saved for ${product}: ${rows.reduce((n, r) => n + Math.max(0, r.quantity), 0)} pieces in ${rows.length} color/size` +
+    `stock saved for ${product}: ` +
+      (moved.length ? moved.map((m) => `${m.color} ${m.size} ${m.before}→${m.after}`).join(", ") + ` («${reasonOf}»)` : "no quantity changed") +
       (offerCells.length ? (offerPrice ? `; clearance ${offerPrice} on ${offerCells.length}` : `; ${offerCells.length} pushed first`) : ""),
   );
-  res.json({ ok: true });
+  res.json({ ok: true, moved });
+});
+
+// Every change to a product's stock (or all products), newest first: the stock page's history.
+dashboardApi.get("/stock/moves", (req, res) => {
+  const product = typeof req.query.product === "string" && req.query.product ? req.query.product : undefined;
+  res.json({ moves: listMoves(product, intParam(req.query.limit, 100, 1000)), reasons: MANUAL_REASONS });
 });
 
 // A sale on the product: { percent, label }. Neither removes it.

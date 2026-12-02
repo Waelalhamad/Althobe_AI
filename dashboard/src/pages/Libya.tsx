@@ -1,15 +1,14 @@
 // The team's view of the Libya employee: his cash box and his bank account (balances, in and out over a period, Darb's
-// payouts next to what he logged from Darb on either), the whole log, and his own stock with every change he made.
+// payouts next to what he logged from Darb on either), the whole log, and his warehouse counts.
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { ArrowDownCircle, ArrowUpCircle, Boxes, HandCoins, Landmark, Wallet } from "lucide-react";
+import { ArrowDownCircle, ArrowUpCircle, HandCoins, Landmark, Wallet } from "lucide-react";
 import { ACCOUNT_NAME, api, OPENING, type Account, type CashRow } from "../api";
-import { Badge, Card, ErrorNote, PageHeader, Stat } from "../components/ui";
+import { Card, ErrorNote, PageHeader, Stat } from "../components/ui";
 import { CashButtons, CashList, lyd } from "../components/StaffCash";
-import { StaffStock, useStaffStock } from "../components/StaffStock";
 import { CountReports } from "../components/CountReports";
-import { OpeningCash, OpeningCashSummary, OpeningStock, OpeningStockSummary, useOpening } from "../components/Opening";
+import { OpeningCash, OpeningCashSummary, useOpening } from "../components/Opening";
 import { useStaffCash } from "./Staff";
 import { num, time } from "../format";
 
@@ -35,7 +34,8 @@ export function Libya() {
   const [kind, setKind] = useState<string>();
   const [account, setAccount] = useState<Account>();
   const [formAccount, setFormAccount] = useState<Account>("cash");
-  const [tab, setTab] = useState<"cash" | "stock" | "count">("cash");
+  // His separate stock list ("مخزونو القديم") is gone from here (Dec 2026): one stock, the stock page, and his count.
+  const [tab, setTab] = useState<"cash" | "count">("cash");
   const cash = useStaffCash(5000);
   const opening = useOpening();
   const from = PERIODS.find((p) => p.id === period)!.from();
@@ -76,7 +76,6 @@ export function Libya() {
               [
                 ["cash", "المصاري"],
                 ["count", "الجرد"],
-                ["stock", "مخزونو القديم"],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -93,8 +92,6 @@ export function Libya() {
 
       {tab === "count" ? (
         <CountReports />
-      ) : tab === "stock" ? (
-        <StockTab />
       ) : (
         <>
           <ErrorNote error={cash.error} />
@@ -238,48 +235,3 @@ export function Libya() {
   );
 }
 
-function StockTab() {
-  const q = useStaffStock(300);
-  const opening = useOpening();
-  const log = q.data?.log ?? [];
-  const counting = opening.data && !opening.data.stock;
-  return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      <div>
-        <p className="mb-3 text-sm text-muted">
-          مخزونو هو، منفصل عن «المخزون والراجع»: المساعد والطلبات ما بيقروه وما بيغيّروه. أي تعديل هون بينسجل باسم الإدارة.
-        </p>
-        {counting ? q.data && <OpeningStock current={q.data.rows} /> : <StaffStock />}
-      </div>
-      <div className="flex flex-col gap-6">
-      <OpeningStockSummary />
-      <Card>
-        <h3 className="mb-2 flex items-center gap-2 font-semibold">
-          <Boxes size={18} /> سجل التعديلات
-        </h3>
-        {!log.length && <p className="py-6 text-center text-sm text-muted">لسا ما في تعديلات.</p>}
-        <ul className="flex flex-col divide-y divide-line text-sm">
-          {log.map((l) => (
-            <li key={l.id} className="flex flex-wrap items-center gap-2 py-2">
-              <span className="font-semibold">
-                {l.product} · {l.color} · <span className="num">{l.size}</span>
-              </span>
-              <span className="num">
-                {l.before === null ? "جديد" : l.before} ← {l.after === null ? "انشال" : l.after}
-              </span>
-              {l.before !== null && l.after !== null && (
-                <Badge tone={l.after > l.before ? "ok" : "bad"}>
-                  <span className="num ltr">{l.after > l.before ? `+${l.after - l.before}` : l.after - l.before}</span>
-                </Badge>
-              )}
-              {l.reason === "opening" && <Badge tone="primary">جرد افتتاحي</Badge>}
-              {l.byRole === "admin" && <Badge tone="info">الإدارة</Badge>}
-              <span className="ltr num ms-auto text-xs text-muted">{time(l.at)}</span>
-            </li>
-          ))}
-        </ul>
-      </Card>
-      </div>
-    </div>
-  );
-}
