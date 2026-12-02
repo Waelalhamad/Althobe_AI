@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { AlertTriangle, Bell, Check, Hourglass, Link2, MapPin, MessageCircle, Pencil, Phone, Plus, Search, ShoppingBag, Shuffle, SlidersHorizontal, Truck, X } from "lucide-react";
+import { AlertTriangle, Bell, Check, Hourglass, Link2, MapPin, MessageCircle, Pencil, Phone, Plus, Repeat, Search, ShoppingBag, Shuffle, SlidersHorizontal, Truck, X } from "lucide-react";
 import { api, CHANNEL_LABEL, PAYMENT_LABEL, type ContactFilter, type DarbFilter, type DarbTracked, type Order, type OrderFilters, type OrderStatus, type Payment, type RedirectCandidate } from "../api";
 import { Badge, Button, Card, Empty, ErrorNote, PageHeader } from "../components/ui";
 import { emptyOrder, OrderForm } from "../components/OrderForm";
@@ -573,6 +573,11 @@ function OrderCard({ o, darb, redirect, marked }: { o: Order; darb: boolean; red
   const [linking, setLinking] = useState(false);
   const [tracking, setTracking] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
+  const [exchanging, setExchanging] = useState(false);
+  // Its goods are coming or came back from Darb (not delivered): «راجعة», until the warehouse has them.
+  const back = o.status !== "delivered" && ["returning", "returned", "released"].includes(o.darbStatus ?? "")
+    || (o.darbStatus === "cancelled" && Boolean(o.stockApplied || o.returnReceivedAt))
+    || (o.status === "cancelled" && Boolean(o.stockApplied));
   const unsent = darb && !o.darbRef && (o.status === "new" || o.status === "confirmed");
 
   return (
@@ -593,6 +598,14 @@ function OrderCard({ o, darb, redirect, marked }: { o: Order; darb: boolean; red
       {linking && <DarbLink order={o} onClose={() => setLinking(false)} />}
       {tracking && <DarbTrackView order={o} onClose={() => setTracking(false)} />}
       {redirecting && <DarbRedirect order={o} onClose={() => setRedirecting(false)} />}
+      {exchanging && (
+        <OrderForm
+          initial={{ name: o.name, phone: o.phone, city: o.city, address: o.address, items: [], total: "", notes: `تبديل لطلب #${o.id}`, payment: o.payment || "cash" }}
+          customer={o.customer}
+          exchangeFrom={{ id: o.id, items: o.items }}
+          onClose={() => setExchanging(false)}
+        />
+      )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
@@ -600,6 +613,10 @@ function OrderCard({ o, darb, redirect, marked }: { o: Order; darb: boolean; red
             <span className="text-lg font-semibold">{o.name}</span>
             {current && <Badge tone={current.tone}>{current.label}</Badge>}
             <Badge tone={o.source === "team" ? "primary" : "muted"}>{o.source === "team" ? "سجّلو الفريق" : "جمعه المساعد"}</Badge>
+            {back && (o.returnReceivedAt ? <Badge tone="ok">↩️ رجعت واستلمناها</Badge> : <Badge tone="warn">↩️ راجعة</Badge>)}
+            {o.packIssue && !o.packedAt && o.status === "confirmed" && <Badge tone="bad">⚠️ مشكلة بالتجهيز</Badge>}
+            {o.packedAt && o.status === "confirmed" && <Badge tone="ok">📦 جهّزها {o.packedBy || "الموظف"}</Badge>}
+            {o.exchangeOf && <Badge tone="info">🔁 تبديل لطلب #{o.exchangeOf}</Badge>}
           </div>
           <div className="mt-1 text-xs text-muted">
             {time(o.createdAt)} · {ago(o.createdAt)} · {CHANNEL_LABEL[o.channel]}
@@ -634,6 +651,15 @@ function OrderCard({ o, darb, redirect, marked }: { o: Order; darb: boolean; red
           <button onClick={() => setEditing(true)} className="flex items-center gap-1 rounded-xl bg-card-2 px-3 py-1.5 text-sm hover:text-primary">
             <Pencil size={16} /> تعديل
           </button>
+          {(o.status === "delivered" || o.darbStatus === "completed") && (
+            <button
+              onClick={() => setExchanging(true)}
+              className="flex items-center gap-1 rounded-xl bg-card-2 px-3 py-1.5 text-sm hover:text-primary"
+              title="الزبون بدو يبدّل: طلب جديد بالقطع الجديدة، والقديمة بتنسجل إنها راجعة"
+            >
+              <Repeat size={16} /> تبديل
+            </button>
+          )}
           {o.channel !== "chatwoot" && (
             <Link
               href={`/inbox/${o.customer}?from=orders`}
@@ -677,6 +703,20 @@ function OrderCard({ o, darb, redirect, marked }: { o: Order; darb: boolean; red
           <Field k="الدفع" v={o.payment === "transfer" ? <span className="font-semibold text-info">{PAYMENT_LABEL.transfer}</span> : PAYMENT_LABEL.cash} />
         )}
         {o.notes && <Field k="ملاحظات" v={o.notes} wide />}
+        {o.packIssue && !o.packedAt && <Field k="مشكلة بالتجهيز (من الموظف)" v={<span className="text-bad">{o.packIssue}</span>} wide />}
+        {o.exchangeBack && o.exchangeBack.length > 0 && (
+          <Field
+            k="راجعة من الزبون (تبديل)"
+            v={
+              <span>
+                {o.exchangeBack.map((i) => `${i.quantity} × ${[i.product, i.color].filter(Boolean).join(" · ")} · مقاس ${i.size}`).join("، ")}
+                {" · "}
+                {o.exchangeBackAt ? <span className="text-ok">استلمها الموظف {ago(o.exchangeBackAt)}</span> : <span className="text-warn">لسا ما وصلت</span>}
+              </span>
+            }
+            wide
+          />
+        )}
       </dl>
 
       <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">

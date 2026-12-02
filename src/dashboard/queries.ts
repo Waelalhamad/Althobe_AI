@@ -1,4 +1,5 @@
 // Read-only numbers for the dashboard. Imported chat history (history = 1) never counts in the stats.
+import "../warehouse.js"; // its columns on orders (packed, exchange) are read here
 import { aiCostUsd, config } from "../config.js";
 import { db } from "../store.js";
 
@@ -584,7 +585,10 @@ export function orders(opts: OrdersQuery) {
          o.created_at AS createdAt, o.updated_at AS updatedAt,
          CASE WHEN o.status = 'new' THEN NULLIF(${ASKED_AT}, 0) END AS askedAt,
          CASE WHEN o.status = 'new' THEN ${REPLIED_AT} END AS repliedAt,
-         o.asked_at AS askedByHand
+         o.asked_at AS askedByHand,
+         o.packed_at AS packedAt, o.packed_by AS packedBy, o.pack_issue AS packIssue,
+         o.exchange_of AS exchangeOf, NULLIF(o.exchange_back, '') AS exchangeBack, o.exchange_back_at AS exchangeBackAt,
+         o.stock_applied AS stockApplied, o.return_received_at AS returnReceivedAt
        FROM orders o LEFT JOIN darb_shipments d ON d.id = o.darb_id
        ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY o.id DESC LIMIT ?`,
     )
@@ -619,7 +623,7 @@ export function orders(opts: OrdersQuery) {
     contactCounts,
     productCounts,
     unsent: darbCounts.unsent,
-    orders: rows.map((r) => ({ ...r, items: JSON.parse(r.items) as unknown })),
+    orders: rows.map((r) => ({ ...r, items: JSON.parse(r.items) as unknown, exchangeBack: r.exchangeBack ? (JSON.parse(String(r.exchangeBack)) as unknown) : null })),
   };
 }
 

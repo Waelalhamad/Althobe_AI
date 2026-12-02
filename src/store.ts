@@ -489,7 +489,8 @@ export function listStock(): StockRow[] {
 // --- Every change to a stock cell, with why and by whom (Dec 2026) ---
 // kind: manual (the stock page, with a reason), new-cell / removed-cell (a color or size added or taken off the
 // table), count (a warehouse count approved), order (an order took its pieces), cancel (a cancel gave them back
-// before they left), order-edit (an order's pieces changed), return («استلمت الراجع» put them back).
+// before they left), order-edit (an order's pieces changed), return («استلمت الراجع», an exchange's old piece, or a
+// return with no order, approved), incoming (new goods from the supplier, approved).
 // before / after: the cell's quantity around the change, when the change knew it.
 db.exec(`
   CREATE TABLE IF NOT EXISTS stock_moves (
@@ -509,7 +510,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS stock_moves_product ON stock_moves (product, at);
 `);
 
-export type StockMoveKind = "manual" | "new-cell" | "removed-cell" | "count" | "order" | "cancel" | "order-edit" | "return";
+export type StockMoveKind = "manual" | "new-cell" | "removed-cell" | "count" | "order" | "cancel" | "order-edit" | "return" | "incoming";
 export type StockMove = {
   id: number;
   at: number;

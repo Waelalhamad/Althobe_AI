@@ -1,4 +1,5 @@
 import { db, getSetting, setSetting } from "./store.js";
+import "./warehouse.js"; // its columns and table are read here
 import { log } from "./scheduler.js";
 import { localDay } from "./dashboard/queries.js";
 import { dashboardLink, esc, notify } from "./telegram.js";
@@ -51,6 +52,11 @@ function unlinkedSection(): string[] {
   ];
 }
 
+function receiptsSection(): string[] {
+  const n = (db.prepare("SELECT COUNT(*) AS n FROM stock_receipts WHERE status = 'pending'").get() as { n: number }).n;
+  return n ? ["", `<b>📥 وارد أو راجع بدون طلب ناطر موافقتكن (${n})</b>: صفحة المخزون، فوق`] : [];
+}
+
 export function morningReport(): string {
   const parts = [
     ...section(`🕐 ناطرة تأكيد أكتر من ${WAITING_HOURS} ساعات`, select("status = 'new' AND created_at < ?", Date.now() - WAITING_HOURS * HOUR)),
@@ -80,6 +86,18 @@ export function morningReport(): string {
         Date.now() - RETURN_DAYS * 24 * HOUR,
       ),
     ),
+    // The warehouse (src/warehouse.ts): a problem he reported while packing, an exchange's old pieces not back days
+    // after the new order was delivered, and what he wrote came in that nobody approved.
+    ...section("📦 مشكلة بالتجهيز (من الموظف)", select("status = 'confirmed' AND pack_issue != '' AND packed_at IS NULL")),
+    ...section(
+      `🔁 تبديل انسلّم من أكتر من ${RETURN_DAYS} أيام والقطعة القديمة لسا ما وصلت`,
+      select(
+        `exchange_back != '' AND exchange_back_at IS NULL AND status != 'cancelled' AND darb_status = 'completed'
+         AND darb_id IN (SELECT id FROM darb_shipments WHERE COALESCE(delivered_at, last_event_at, synced_at) < ?)`,
+        Date.now() - RETURN_DAYS * 24 * HOUR,
+      ),
+    ),
+    ...receiptsSection(),
     ...unlinkedSection(),
   ];
   return parts.length ? `☀️ <b>شو واقف اليوم</b>\n${parts.join("\n")}` : "☀️ <b>شو واقف اليوم</b>\n✅ ما في شي واقف.";

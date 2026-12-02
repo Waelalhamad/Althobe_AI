@@ -53,19 +53,24 @@ export function OrderForm({
   orderId,
   customer,
   note,
+  exchangeFrom,
   onClose,
 }: {
   initial: OrderInput;
   orderId?: number;
   customer?: string;
   note?: string;
+  // An exchange: the new order swaps pieces of this earlier one; the team ticks the pieces coming back.
+  exchangeFrom?: { id: number; items: OrderItem[] };
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
   const [o, setO] = useState<OrderInput>(initial.items.length ? initial : { ...initial, items: emptyOrder().items });
   const [status, setStatus] = useState<OrderStatus>("confirmed");
   // From a chat, the customer gets a confirmation by default; the text follows the form until the team edits it.
-  const [notify, setNotify] = useState(Boolean(customer));
+  const [notify, setNotify] = useState(Boolean(customer) && !exchangeFrom);
+  // The earlier order's pieces coming back (all by default), each with how many.
+  const [back, setBack] = useState<OrderItem[]>(exchangeFrom?.items ?? []);
   const [message, setMessage] = useState<string>();
   const [messageError, setMessageError] = useState<string>();
   // Suggestions from the product photos (product names and colors).
@@ -84,7 +89,14 @@ export function OrderForm({
   const save = useMutation({
     mutationFn: async () => {
       if (orderId) return api.updateOrder(orderId, o);
-      const order = { ...o, customer, status, message: notify ? (message ?? confirmation(o)) : undefined };
+      if (exchangeFrom && !back.length) throw new Error("علّم القطع اللي راجعة من الزبون");
+      const order = {
+        ...o,
+        customer,
+        status,
+        message: notify ? (message ?? confirmation(o)) : undefined,
+        ...(exchangeFrom && { exchangeOf: exchangeFrom.id, exchangeBack: back }),
+      };
       try {
         return await api.createOrder(order);
       } catch (error) {
@@ -119,7 +131,7 @@ export function OrderForm({
         className="my-8 flex w-full max-w-xl flex-col gap-3 rounded-2xl border border-line bg-card p-5"
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold">{orderId ? `تعديل الطلب #${orderId}` : "طلب جديد من الفريق"}</h2>
+          <h2 className="text-lg font-bold">{orderId ? `تعديل الطلب #${orderId}` : exchangeFrom ? `تبديل لطلب #${exchangeFrom.id}` : "طلب جديد من الفريق"}</h2>
           <button type="button" onClick={onClose} aria-label="سكّر" className="text-muted hover:text-fg">
             <X size={20} />
           </button>
@@ -141,8 +153,39 @@ export function OrderForm({
           </Label>
         </div>
 
+        {exchangeFrom && (
+          <div className="flex flex-col gap-2 rounded-xl border border-info/40 bg-info/5 p-3">
+            <span className="text-sm font-semibold">القطع اللي راجعة من الزبون (المندوب بياخدها وهو عم يسلّم الجديد)</span>
+            {exchangeFrom.items.map((item, n) => {
+              const on = back.find((b) => b === item || (b.color === item.color && b.size === item.size && b.product === item.product));
+              return (
+                <label key={n} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(on)}
+                    onChange={(e) => setBack(e.target.checked ? [...back, item] : back.filter((b) => b !== on))}
+                  />
+                  {[item.product, item.color].filter(Boolean).join(" · ")} · مقاس <span className="num">{item.size}</span>
+                  {on && item.quantity > 1 && (
+                    <input
+                      type="number"
+                      min={1}
+                      max={item.quantity}
+                      value={on.quantity}
+                      onChange={(e) => setBack(back.map((b) => (b === on ? { ...b, quantity: Math.min(item.quantity, Math.max(1, Number(e.target.value) || 1)) } : b)))}
+                      className={inputClass.replace("w-full", "w-16")}
+                      dir="ltr"
+                    />
+                  )}
+                </label>
+              );
+            })}
+            <span className="text-xs text-muted">وتحت اكتب القطع الجديدة اللي رايحة للزبون، والمبلغ اللي بيدفعو (فرق السعر أو التوصيل).</span>
+          </div>
+        )}
+
         <div className="flex flex-col gap-2">
-          <span className="text-xs text-muted">الطلب</span>
+          <span className="text-xs text-muted">{exchangeFrom ? "القطع الجديدة" : "الطلب"}</span>
           {o.items.map((item, n) => (
             <div key={n} className="grid grid-cols-[1fr_1fr_5rem_4rem_auto] items-center gap-2">
               <input value={item.product ?? ""} onChange={(e) => setItem(n, { product: e.target.value })} placeholder="المنتج" list="order-products" className={inputClass} />

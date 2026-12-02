@@ -1,15 +1,16 @@
-// The Libya employee's phone page: his cash box, his bank account and the warehouse count, nothing else (the server
-// allows him nothing else).
+// The Libya employee's phone page: the orders to pack, what comes in (Darb's returns, exchanges, new goods), his cash
+// box, his bank account and the warehouse count, nothing else (the server allows him nothing else).
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { ClipboardCheck, Landmark, LogOut, PackageCheck, Wallet } from "lucide-react";
+import { ClipboardCheck, Landmark, LogOut, PackageCheck, PackageOpen, Wallet } from "lucide-react";
 import { api, OPENING, type Account } from "../api";
 import { ErrorNote } from "../components/ui";
 import { amount, CashButtons, CashList, lyd } from "../components/StaffCash";
 import { OpeningCash, useOpening } from "../components/Opening";
 import { StockCount } from "../components/StockCount";
-import { StaffReturns } from "../components/StaffReturns";
+import { StaffReceive } from "../components/StaffReceive";
+import { StaffPacking } from "../components/StaffPacking";
 
 export function useStaffCash(limit = 100) {
   return useQuery({ queryKey: ["staff-cash", limit], queryFn: () => api.staffCash(limit), refetchInterval: 30_000 });
@@ -17,7 +18,8 @@ export function useStaffCash(limit = 100) {
 
 export function StaffHome() {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<Account | "count" | "returns">("cash");
+  // His day starts with the orders to pack.
+  const [tab, setTab] = useState<Account | "count" | "returns" | "packing">("packing");
   const logout = async () => {
     await api.logout();
     queryClient.clear();
@@ -38,19 +40,22 @@ export function StaffHome() {
         {tab === "count" ? (
           <StockCount />
         ) : tab === "returns" ? (
-          <StaffReturns />
+          <StaffReceive />
+        ) : tab === "packing" ? (
+          <StaffPacking />
         ) : (
           <AccountView key={tab} account={tab} />
         )}
       </main>
 
       <nav className="fixed inset-x-0 bottom-0 border-t border-line bg-card pb-[env(safe-area-inset-bottom)]">
-        <div className="mx-auto grid max-w-md grid-cols-4">
+        <div className="mx-auto grid max-w-md grid-cols-5">
           {(
             [
               ["cash", "الصندوق", Wallet],
               ["bank", "البنك", Landmark],
-              ["returns", "الراجع", PackageCheck],
+              ["packing", "تجهيز", PackageOpen],
+              ["returns", "استلام", PackageCheck],
               ["count", "الجرد", ClipboardCheck],
             ] as const
           ).map(([id, label, Icon]) => (

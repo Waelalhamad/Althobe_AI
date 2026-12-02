@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { AlertTriangle, Boxes, ImagePlus, Pencil, Loader2, Plus, Save, Trash2, X } from "lucide-react";
-import { api, mediaUrl, type CatalogItem, type StockMove, type StockProduct, type UnmatchedItem } from "../api";
+import { api, mediaUrl, type CatalogItem, type Receipt, type StockMove, type StockProduct, type UnmatchedItem } from "../api";
 import { prepareImage } from "../image";
 import { Badge, Button, Card, Empty, ErrorNote, PageHeader } from "../components/ui";
 import { ago, num } from "../format";
@@ -57,6 +57,8 @@ export function Stock() {
         subtitle="شو باقي من كل لون ومقاس. كل طلب بينقّص من هون لحالو، والطلب الملغي بيرجّع. المساعد ما بيبيع شي خلص، وبيقول للزبون إنو خلص وبيعرض الموجود."
       />
       <ErrorNote error={q.error} />
+
+      <PendingReceipts />
 
       <IncomingReturns />
 
@@ -645,6 +647,7 @@ const MOVE_LABEL: Record<StockMove["kind"], string> = {
   cancel: "إلغاء طلب",
   "order-edit": "تعديل طلب",
   return: "راجع انستلم",
+  incoming: "وارد جديد",
 };
 
 // Every change to the product's stock, newest first: who, why, and the number before and after.
@@ -694,5 +697,65 @@ function StockHistory({ product }: { product: string }) {
         </div>
       )}
     </div>
+  );
+}
+
+// What the Libya employee wrote came in with no order (new goods, or a return nobody made an order for): added to the
+// stock only once the team approves it here.
+function PendingReceipts() {
+  const queryClient = useQueryClient();
+  const q = useQuery({ queryKey: ["staff-receipts", "team"], queryFn: () => api.receipts(30), refetchInterval: 60_000 });
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["staff-receipts"] });
+    void queryClient.invalidateQueries({ queryKey: ["stock"] });
+    void queryClient.invalidateQueries({ queryKey: ["stock-moves"] });
+  };
+  const approve = useMutation({ mutationFn: (id: number) => api.approveReceipt(id), onSuccess: refresh });
+  const reject = useMutation({ mutationFn: ({ id, reason }: { id: number; reason: string }) => api.rejectReceipt(id, reason), onSuccess: refresh });
+  const pending = (q.data ?? []).filter((r: Receipt) => r.status === "pending");
+  if (!pending.length) return null;
+  return (
+    <Card className="flex flex-col gap-3 border-primary/50">
+      <h2 className="flex items-center gap-2 font-semibold">
+        <Boxes size={18} className="text-primary" /> وصل للمستودع من غير طلب ({pending.length}): وافقوا لينضاف
+      </h2>
+      <ErrorNote error={approve.error ?? reject.error} />
+      {pending.map((r) => (
+        <div key={r.id} className="flex flex-col gap-2 rounded-xl border border-line p-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={r.kind === "incoming" ? "primary" : "warn"}>{r.kind === "incoming" ? "بضاعة جديدة" : "راجع بدون طلب"}</Badge>
+            <span className="text-muted">
+              {r.by} · {ago(r.at)}
+            </span>
+          </div>
+          <ul className="flex flex-col gap-0.5">
+            {r.items.map((i, n) => (
+              <li key={n}>
+                {i.product} · <b>{i.color}</b> · <span className="num">{i.size}</span> × <b className="num">{i.quantity}</b>
+              </li>
+            ))}
+          </ul>
+          {r.note && <p className="text-muted">«{r.note}»</p>}
+          <div className="flex gap-2">
+            <Button
+              onClick={() => window.confirm(`نضيف ${r.items.reduce((n, i) => n + i.quantity, 0)} قطعة للمخزون؟`) && approve.mutate(r.id)}
+              disabled={approve.isPending}
+            >
+              وافق وزيد عالمخزون
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                const reason = window.prompt("ليش رفضتو؟ (الموظف بيشوف السبب)");
+                if (reason !== null) reject.mutate({ id: r.id, reason });
+              }}
+              disabled={reject.isPending}
+            >
+              ارفض
+            </Button>
+          </div>
+        </div>
+      ))}
+    </Card>
   );
 }

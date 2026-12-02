@@ -237,6 +237,46 @@ export type Order = {
   askedAt?: number | null;
   repliedAt?: number | null;
   askedByHand?: number | null;
+  // The Libya warehouse: when he packed it (or what's wrong), and an exchange: the earlier order and the pieces
+  // coming back from the customer (received when exchangeBackAt is set).
+  packedAt?: number | null;
+  packedBy?: string;
+  packIssue?: string;
+  exchangeOf?: number | null;
+  exchangeBack?: OrderItem[] | null;
+  exchangeBackAt?: number | null;
+  stockApplied?: number;
+  returnReceivedAt?: number | null;
+};
+
+// The warehouse's packing list and exchanges (his phone).
+export type PackItem = OrderItem & { photo?: string; cell?: { product: string; color: string; size: string } };
+export type PackOrder = {
+  id: number;
+  name: string;
+  city: string;
+  darbRef: string | null;
+  darbStatus: string | null;
+  createdAt: number;
+  items: PackItem[];
+  packedAt: number | null;
+  packedBy: string;
+  issue: string;
+  exchangeOf: number | null;
+  exchangeBack: PackItem[];
+  due?: boolean;
+};
+// New goods, or a return with no order: written by him, approved by the team.
+export type Receipt = {
+  id: number;
+  at: number;
+  kind: "incoming" | "return";
+  items: { product: string; color: string; size: string; quantity: number }[];
+  note: string;
+  by: string;
+  status: "pending" | "approved" | "rejected";
+  decidedAt: number | null;
+  reason: string;
 };
 // The orders to confirm, by where the talk with the customer is.
 export type ContactFilter = "untouched" | "waiting" | "replied";
@@ -266,7 +306,7 @@ export type StockMove = {
   delta: number;
   before: number | null;
   after: number | null;
-  kind: "manual" | "new-cell" | "removed-cell" | "count" | "order" | "cancel" | "order-edit" | "return";
+  kind: "manual" | "new-cell" | "removed-cell" | "count" | "order" | "cancel" | "order-edit" | "return" | "incoming";
   reason: string;
   by: string;
   orderId: number | null;
@@ -658,6 +698,16 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ cells, clearance, reason }),
     }),
+  packing: () => request<PackOrder[]>("/staff/packing"),
+  markPacked: (id: number) => post<{ ok: true }>(`/staff/packing/${id}/packed`, {}),
+  unmarkPacked: (id: number) => post<{ ok: true }>(`/staff/packing/${id}/unpack`, {}),
+  packIssue: (id: number, text: string) => post<{ ok: true }>(`/staff/packing/${id}/issue`, { text }),
+  exchanges: () => request<PackOrder[]>("/staff/exchanges"),
+  receiveExchange: (id: number) => post<{ pieces: number }>(`/staff/exchanges/${id}/receive`, {}),
+  receipts: (limit = 30) => request<Receipt[]>(`/staff/receipts?limit=${limit}`),
+  submitReceipt: (r: { kind: Receipt["kind"]; items: Receipt["items"]; note: string }) => post<Receipt>("/staff/receipts", r),
+  approveReceipt: (id: number) => post<{ pieces: number }>(`/stock/receipts/${id}/approve`, {}),
+  rejectReceipt: (id: number, reason: string) => post<{ ok: true }>(`/stock/receipts/${id}/reject`, { reason }),
   stockMoves: (product?: string, limit = 100) =>
     request<{ moves: StockMove[]; reasons: string[] }>(`/stock/moves?limit=${limit}${product ? `&product=${encodeURIComponent(product)}` : ""}`),
   checkStock: (items: OrderItem[]) => post<{ missing: string[] }>("/stock/check", { items }),
@@ -705,7 +755,7 @@ export const api = {
   resendDarb: (id: number, s: DarbShipment) => post<{ id: string; reference: string }>(`/orders/${id}/darb/resend`, s),
   syncDarb: () => post<{ shipments: number; changes: number }>("/darb/sync"),
   money: (from?: number, to?: number) => request<Money>(`/money?${new URLSearchParams({ ...(from && { from: String(from) }), ...(to && { to: String(to) }) })}`),
-  createOrder: (order: OrderInput & { customer?: string; status: OrderStatus; message?: string; force?: boolean }) =>
+  createOrder: (order: OrderInput & { customer?: string; status: OrderStatus; message?: string; force?: boolean; exchangeOf?: number; exchangeBack?: OrderItem[] }) =>
     post<{ id: number; messageError?: string }>("/orders", order),
   updateOrder: (id: number, order: OrderInput) => request(`/orders/${id}`, { method: "PUT", body: JSON.stringify(order) }),
   ordersExportUrl: (q: { from?: string; to?: string; status?: OrderStatus }) =>

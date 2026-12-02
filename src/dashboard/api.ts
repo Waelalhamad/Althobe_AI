@@ -8,6 +8,19 @@ import { addCatalogItem, deleteCatalogItem, listCatalog, publicPhotoUrl, renameC
 import { dataPath, transcribe } from "../media.js";
 import { answerIfWaiting, answerWaiting, latinDigits, localPhone, sendTeamMessage } from "../channels/whatsapp.js";
 import { notifyOrder } from "../orders.js";
+import {
+  approveReceipt,
+  exchangesAwaiting,
+  listReceipts,
+  markPacked,
+  packingList,
+  receiveExchange,
+  rejectReceipt,
+  reportPackIssue,
+  setExchange,
+  submitReceipt,
+  unmarkPacked,
+} from "../warehouse.js";
 import { sendToDarb, shipmentPreview, shipmentQuote, updateDarbShipment, type ShipmentInput } from "../darb.js";
 import { darbMatches, darbMoney, linkDarb, PhoneMismatch, ShipmentGone, syncDarb, trackOrder, unlinkDarb, unlinkedShipments } from "../darbTrack.js";
 import { leadsWorkbook, ordersWorkbook, sendDailySheet, sheetName, type SheetRange } from "../ordersSheet.js";
@@ -84,7 +97,7 @@ import {
   type OrderStatus,
 } from "../store.js";
 import * as queries from "./queries.js";
-import { findGroups, sendTest, telegramChatId, setMutedKinds, setTelegramChat, setTelegramToken, telegramStatus } from "../telegram.js";
+import { esc, findGroups, notify, sendTest, telegramChatId, setMutedKinds, setTelegramChat, setTelegramToken, telegramStatus } from "../telegram.js";
 import { followUpSettings, followUpStats, saveFollowUpSettings } from "../followup.js";
 import { markTold, saveTrackingSettings, trackingSettings, trackingStats } from "../tracking.js";
 import { almostOrders, dismissAlmostOrder } from "../almostOrders.js";
@@ -469,13 +482,21 @@ dashboardApi.post("/orders", async (req, res) => {
   const status = ORDER_STATUSES.find((s) => s === req.body?.status) ?? "confirmed";
   // The customer already has an open order (the bot's or the team's) in the last 3 days: ask before saving
   // a second one, so the same order isn't shipped twice.
-  const open = req.body?.force === true ? undefined : openOrderOf(customer, Date.now() - 3 * 86_400_000);
+  // An exchange (a new order swapping pieces of an earlier one): the pieces coming back are written on it.
+  const exchangeOf = Number(req.body?.exchangeOf) || undefined;
+  const exchangeBack = exchangeOf ? (orderFields({ ...req.body, items: req.body?.exchangeBack }) as OrderFields | string) : undefined;
+  if (typeof exchangeBack === "string") {
+    res.status(400).json({ error: "اختار القطع اللي راجعة من الزبون" });
+    return;
+  }
+  const open = req.body?.force === true || exchangeOf ? undefined : openOrderOf(customer, Date.now() - 3 * 86_400_000);
   if (open) {
     res.status(409).json({ error: `duplicate`, duplicateOf: open.id, duplicateSource: open.source, duplicateStatus: open.status });
     return;
   }
   const id = saveOrder({ customer, channel: channelOf(customer), ...fields, source: "team", status });
-  log(`wa:${customer}`, `order #${id} recorded by the team (${status})`);
+  if (exchangeOf && exchangeBack) setExchange(id, exchangeOf, exchangeBack.items);
+  log(`wa:${customer}`, `order #${id} recorded by the team (${status})${exchangeOf ? `: exchange of #${exchangeOf}` : ""}`);
   notifyOrder(id, customer, fields, true);
   // The confirmation to the customer, written in the form, sent from our number like a team message
   // (so the AI also sees the order was taken).
@@ -1494,6 +1515,59 @@ dashboardApi.post("/staff/stock/remove", (req, res) => {
     return;
   }
   res.json({ ok: true });
+});
+
+// --- The Libya warehouse's daily work (src/warehouse.ts): packing, exchanges, new goods and returns with no order ---
+const who = (res: express.Response) => (roleOf(res) === "staff" ? "موظف ليبيا" : "الإدارة");
+const sendResult = (res: express.Response, done: unknown) => {
+  if (typeof done === "string") res.status(400).json({ error: done });
+  else res.json(done === true ? { ok: true } : done);
+};
+dashboardApi.get("/staff/packing", (_req, res) => res.json(packingList()));
+dashboardApi.post("/staff/packing/:id/packed", (req, res) => {
+  const done = markPacked(Number(req.params.id), who(res));
+  if (done === true) log("dashboard", `order #${req.params.id} packed by ${roleOf(res)}`);
+  sendResult(res, done);
+});
+dashboardApi.post("/staff/packing/:id/unpack", (req, res) => sendResult(res, unmarkPacked(Number(req.params.id)) || "الطلب مو موجود"));
+dashboardApi.post("/staff/packing/:id/issue", (req, res) => {
+  const text = String(req.body?.text ?? "");
+  const done = reportPackIssue(Number(req.params.id), text);
+  if (done === true) {
+    log("dashboard", `order #${req.params.id}: packing problem from ${roleOf(res)}: ${text.slice(0, 200)}`);
+    void notify("staff", `📦 <b>مشكلة بتجهيز الطلب #${Number(req.params.id)}</b> (${who(res)}):\n${esc(text.trim().slice(0, 300))}`);
+  }
+  sendResult(res, done);
+});
+dashboardApi.get("/staff/exchanges", (_req, res) => res.json(exchangesAwaiting()));
+dashboardApi.post("/staff/exchanges/:id/receive", (req, res) => {
+  const done = receiveExchange(Number(req.params.id), who(res));
+  if (typeof done === "object") log("dashboard", `exchange order #${req.params.id}: old pieces received (${done.pieces}) by ${roleOf(res)}`);
+  sendResult(res, done);
+});
+dashboardApi.get("/staff/receipts", (req, res) => res.json(listReceipts(intParam(req.query.limit, 30, 200))));
+dashboardApi.post("/staff/receipts", (req, res) => {
+  const saved = submitReceipt(req.body, who(res));
+  if (typeof saved === "object") {
+    const pieces = saved.items.reduce((n, i) => n + i.quantity, 0);
+    log("dashboard", `receipt #${saved.id} (${saved.kind}) by ${roleOf(res)}: ${pieces} pieces`);
+    const lines = saved.items.map((i) => `• ${esc(i.product)} · ${esc(i.color)} · ${esc(i.size)} × ${i.quantity}`).join("\n");
+    void notify(
+      "staff",
+      `${saved.kind === "incoming" ? "📥 <b>بضاعة جديدة وصلت</b>" : "↩️ <b>راجع بدون طلب</b>"} (${pieces} قطعة، ${who(res)}):\n${lines}${saved.note ? `\n«${esc(saved.note)}»` : ""}\nوافقوا عليها من صفحة المخزون لتنضاف.`,
+    );
+  }
+  sendResult(res, saved);
+});
+dashboardApi.post("/stock/receipts/:id/approve", (req, res) => {
+  const done = approveReceipt(Number(req.params.id), who(res));
+  if (typeof done === "object") log("dashboard", `receipt #${req.params.id} approved: ${done.pieces} pieces added`);
+  sendResult(res, done);
+});
+dashboardApi.post("/stock/receipts/:id/reject", (req, res) => {
+  const done = rejectReceipt(Number(req.params.id), String(req.body?.reason ?? ""));
+  if (done === true) log("dashboard", `receipt #${req.params.id} rejected`);
+  sendResult(res, done);
 });
 
 // --- The Libya warehouse count (src/stockCount.ts) ------------------------------------------------------------
