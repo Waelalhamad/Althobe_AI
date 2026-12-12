@@ -15,6 +15,7 @@ import { log } from "./scheduler.js";
 import { costUsd, localDay, localDayStart, totals } from "./dashboard/queries.js";
 import { maybeSendDailySheet } from "./ordersSheet.js";
 import { maybeSendMorningReport } from "./morningReport.js";
+import { checkAiHealth } from "./aiWatchdog.js";
 import { customerLabel, dashboardLink, esc, notify, notifyError } from "./telegram.js";
 
 const MINUTE = 60 * 1000;
@@ -814,6 +815,9 @@ export function startSupervisor() {
   const tick = async () => {
     ticks++;
     try {
+      // Is the assistant answering at all (src/aiWatchdog.ts)? Loaded here, not at the top: the channel code imports this file.
+      const { answerWaiting } = await import("./channels/whatsapp.js");
+      await checkAiHealth(answerWaiting).catch((e) => log("watchdog", `check failed: ${String(e)}`));
       checkBookedWithoutOrder();
       runChecks();
       if (ticks % 6 === 1) await runReviews();
