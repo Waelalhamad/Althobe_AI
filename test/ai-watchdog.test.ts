@@ -22,7 +22,7 @@ const now = Date.now();
 const at = (id: number, ago: number) => db.prepare("UPDATE ai_calls SET created_at = ? WHERE id = ?").run(now - ago, id);
 const lastCall = () => (db.prepare("SELECT MAX(id) AS id FROM ai_calls").get() as { id: number }).id;
 
-test("only errors for half an hour: down, told once; answering again: back, the error pauses lifted", async () => {
+test("the same error twice in a row: down, told once; answering again: back, the error pauses lifted", async () => {
   for (const c of ["218910000011", "218910000012", "218910000013"]) {
     recordAiCall({ customer: c, channel: "whatsapp", action: "error", reason: "404 The model `gpt-5-mini` has been deprecated" });
     at(lastCall(), 5 * MIN);
@@ -58,4 +58,16 @@ test("customers the assistant never looked at for half an hour count as silence;
   pauseAi("218910000024", "team replied");
   saveMessage({ customer: "218910000025", role: "customer", source: "customer", text: "مرحبا", createdAt: now - 5 * MIN }); // too recent
   assert.deepEqual(aiHealth(now).silent.sort(), ["218910000021", "218910000022"]);
+});
+
+test("one failure then an answer is not down; one customer failing twice is not either", () => {
+  db.prepare("DELETE FROM ai_calls").run();
+  recordAiCall({ customer: "218910000031", channel: "whatsapp", action: "error", reason: "timeout" });
+  recordAiCall({ customer: "218910000032", channel: "whatsapp", action: "reply" });
+  assert.equal(aiHealth().failing, false);
+  recordAiCall({ customer: "218910000033", channel: "whatsapp", action: "error", reason: "bad image" });
+  recordAiCall({ customer: "218910000033", channel: "whatsapp", action: "error", reason: "bad image" });
+  assert.equal(aiHealth().failing, false);
+  recordAiCall({ customer: "218910000034", channel: "whatsapp", action: "error", reason: "other" });
+  assert.equal(aiHealth().failing, true); // three in a row
 });
