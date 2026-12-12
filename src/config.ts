@@ -17,13 +17,13 @@ export const config = {
 
   openai: {
     // OPENAI_API_KEY is read by the OpenAI SDK itself.
-    model: optional("OPENAI_MODEL", "gpt-5-mini"),
+    model: optional("OPENAI_MODEL", "gpt-5.4-mini"),
     // How much the model "thinks" before answering. Thinking tokens are billed,
     // and shop questions need little of it. Values: minimal | low | medium | high
     reasoningEffort: optional("OPENAI_REASONING_EFFORT", "low") as "none" | "minimal" | "low" | "medium" | "high",
     // Background work (the check before a reply goes out, follow-ups, lessons, order drafts, chat reviews):
     // a cheaper model, so only the customer replies pay for the big one.
-    supportModel: optional("OPENAI_SUPPORT_MODEL", "gpt-5-mini"),
+    supportModel: optional("OPENAI_SUPPORT_MODEL", "gpt-5.4-mini"),
   },
 
   // WhatsApp Cloud API with Coexistence (number stays in the WhatsApp Business app).
@@ -140,7 +140,7 @@ export const config = {
     // Clock used for "today", the daily charts and every hour set in the dashboard (working hours, reports):
     // the team's, in Syria (Damascus is UTC+3 all year). Libya is UTC+2.
     timezoneOffsetHours: Number(optional("DASHBOARD_TZ_OFFSET_HOURS", "3")),
-    // OpenAI prices in US$ per 1M tokens, for the cost estimate (gpt-5-mini by default).
+    // OpenAI prices in US$ per 1M tokens, for the cost estimate of a model not in MODEL_PRICES.
     price: {
       input: Number(optional("OPENAI_PRICE_INPUT", "0.25")),
       cachedInput: Number(optional("OPENAI_PRICE_CACHED_INPUT", "0.025")),
@@ -168,7 +168,8 @@ export const config = {
 // Models not listed use the OPENAI_PRICE_* values.
 const MODEL_PRICES: Record<string, { input: number; cachedInput: number; output: number }> = {
   "gpt-5.5": { input: 5, cachedInput: 0.5, output: 30 },
-  "gpt-5-mini": { input: 0.25, cachedInput: 0.025, output: 2 },
+  "gpt-5-mini": { input: 0.25, cachedInput: 0.025, output: 2 }, // retired by OpenAI 2026-12-11
+  "gpt-5.4-mini": { input: 0.75, cachedInput: 0.075, output: 4.5 },
 };
 
 // What one AI call cost. completion includes the thinking tokens.

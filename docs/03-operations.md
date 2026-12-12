@@ -20,7 +20,7 @@ git push && railway up --detach --service agent
 - Keys that were exposed in chat and should be rotated: the Dualhook key, the Darb key.
 
 ## Settings (dashboard → Settings, saved in the DB, win over env)
-AI on/off, per-channel switches, test numbers, model (`gpt-5-mini`), reasoning effort (low), `humanPauseHours`
+AI on/off, per-channel switches, test numbers, model (`gpt-5.4-mini`), reasoning effort (low), `humanPauseHours`
 (12), `teamPauseMinutes` (**720** since Oct 29), `debounceMs` (4000), `historyLimit` (20), timezone (+2).
 
 ## The knowledge
@@ -41,7 +41,7 @@ AI on/off, per-channel switches, test numbers, model (`gpt-5-mini`), reasoning e
 - Small scripts `src/__x.mts` run with `npx tsx` against a copy of the database, deleted afterwards.
 - Replays: real chats pulled from the dashboard (read only), cut after a customer message, run through
   `decideReply` with a scratch `KNOWLEDGE_DIR`, compared with what the bot really said. Needed env:
-  `DATABASE_PATH`, `DATA_DIR`, `KNOWLEDGE_DIR`, `OPENAI_API_KEY`, `OPENAI_MODEL=gpt-5-mini`,
+  `DATABASE_PATH`, `DATA_DIR`, `KNOWLEDGE_DIR`, `OPENAI_API_KEY`, `OPENAI_MODEL=gpt-5.4-mini`,
   `OPENAI_REASONING_EFFORT=low`, dummy `WA_PHONE_NUMBER_ID`, `DUALHOOK_*`, `WEBHOOK_TOKEN`.
 - A fake Darb server (forwards GETs, records writes) was used to test resend/redirect without touching real
   shipments.

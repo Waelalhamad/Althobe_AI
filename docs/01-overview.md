@@ -29,7 +29,7 @@
 
 ## Stack
 - Node 22 + TypeScript run with `tsx`, Express 5, SQLite (`node:sqlite`), OpenAI SDK.
-- Models: `gpt-5-mini` with low reasoning for replies (set in Settings; was `gpt-5.5` earlier), a cheaper model
+- Models: `gpt-5.4-mini` with low reasoning for replies (`gpt-5-mini` until OpenAI retired it on 2026-12-11) (set in Settings; was `gpt-5.5` earlier), a cheaper model
   and OpenAI's flex tier for background work (reply check, follow-ups, lessons, supervisor), `gpt-4o-transcribe`
   for voice notes.
 - Dashboard: React + Vite + Tailwind in `dashboard/`, served by the same server under `/dashboard`.
