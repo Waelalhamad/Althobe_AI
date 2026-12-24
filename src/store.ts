@@ -999,6 +999,36 @@ export function heldStock(): (StockCell & { orderId: number; back: boolean })[] 
   ).map((h) => ({ ...h, back: h.back === 1 }));
 }
 
+// Pieces coming back that can be sold already (Dec 2026: 46 of 49 returns were with us and unsold, waiting for
+// «استلمت الراجع»): refused or cancelled on the road, in Darb's returns box, or handed back and not confirmed yet.
+// Not: a shipment we cancelled that Darb still carries (it may be redirected or delivered), one cancelled before
+// pickup, or a return from before the button (on the shelf and counted already).
+// atDarb: still with Darb, so the new order can't be packed yet.
+export function returningStock(): (StockCell & { orderId: number; atDarb: boolean })[] {
+  const rows = db
+    .prepare(
+      `SELECT o.id AS orderId, o.darb_status AS darb, s.product, s.color, s.size, s.quantity
+       FROM order_stock s JOIN orders o ON o.id = s.order_id
+       WHERE o.stock_applied = 1 AND o.return_received_at IS NULL AND o.status != 'delivered'
+         AND o.darb_status IN ${RETURN_STATUSES} AND ${PICKED_UP_SQL()}`,
+    )
+    .all() as (StockCell & { orderId: number; darb: string })[];
+  return rows
+    .filter((r) => r.darb !== "released" || (returnedAt(r.orderId) ?? Infinity) >= returnsButtonFrom())
+    .map(({ darb, ...r }) => ({ ...r, atDarb: darb !== "released" }));
+}
+
+// The stock as the AI sells it: available + pieces coming back. The table's own numbers don't move: an order for a
+// returning piece takes its cell below zero, and «استلمت الراجع» brings it back to zero, so it is sold once.
+export function sellableStock(): StockRow[] {
+  const back = new Map<string, number>();
+  for (const r of returningStock()) {
+    const k = `${r.product}|${r.color}|${r.size}`;
+    back.set(k, (back.get(k) ?? 0) + r.quantity);
+  }
+  return listStock().map((r) => ({ ...r, quantity: r.quantity + (back.get(`${r.product}|${r.color}|${r.size}`) ?? 0) }));
+}
+
 // Pieces held by orders that are still on our shelf: open orders Darb's courier hasn't taken (no shipment, or one
 // not picked up), plus returns Darb handed back that nobody confirmed yet. A warehouse count sees them, so it is
 // compared with available + these (never available alone, or the same piece is sold twice).

@@ -1,5 +1,5 @@
 // Stock for the AI and the team: what is left per color and size, so nobody sells what we don't have.
-import { hasSizes, SET_NAME, stockProductFor, listClearance, listProductDetails, listSales, listStock, saleText, stockName, stockRowFor, whenStockRunsOut, type OrderItem, type StockRow } from "./store.js";
+import { hasSizes, SET_NAME, stockProductFor, listClearance, listProductDetails, listSales, listStock, returningStock, saleText, sellableStock, stockName, stockRowFor, whenStockRunsOut, type OrderItem, type StockRow } from "./store.js";
 import { esc, notify } from "./telegram.js";
 
 // Telegram: a color/size just ran out.
@@ -29,7 +29,7 @@ export function stockForPrompt(): string {
 }
 
 function stockTable(): string {
-  const rows = listStock();
+  const rows = sellableStock();
   if (!rows.length) return "";
   const products = new Map<string, Map<string, StockRow[]>>();
   for (const r of rows) {
@@ -202,7 +202,7 @@ export function customerNamed(color: string, customerTexts: string[]): boolean {
 // named the marked color first but still sent its photo second (Nov 2026).
 export function markedFirst<T extends { product?: string; name: string }>(photos: T[]): T[] {
   const marked = listClearance();
-  const rows = listStock();
+  const rows = sellableStock();
   const isMarked = (p: T) =>
     marked.some(
       (m) =>
@@ -221,7 +221,7 @@ export function markedFirst<T extends { product?: string; name: string }>(photos
 export function offerPriceProblems(items: OrderItem[], total: string): string[] {
   const amount = Number(total.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[,٬]/g, "").match(/\d+/)?.[0]);
   if (!amount) return [];
-  const rows = listStock();
+  const rows = sellableStock();
   const count = items.reduce((n, i) => n + (Number(i.quantity) || 1), 0);
   for (const offer of listClearance()) {
     if (!(offer.price > 0) || amount !== offer.price * count) continue;
@@ -244,7 +244,7 @@ export function offerPriceProblems(items: OrderItem[], total: string): string[] 
 
 // Items of an order that we don't have enough of (only colors/sizes kept in stock are checked).
 export function missingStock(items: OrderItem[]): string[] {
-  const rows = listStock();
+  const rows = sellableStock();
   const wanted = new Map<StockRow, number>();
   for (const item of items) {
     const row = stockRowFor(item, rows);
@@ -253,4 +253,20 @@ export function missingStock(items: OrderItem[]): string[] {
   return [...wanted]
     .filter(([row, n]) => row.quantity < n)
     .map(([row, n]) => `${row.color} مقاس ${row.size} (طلب ${n}، الباقي ${Math.max(0, row.quantity)})`);
+}
+
+// For the team, once an order is saved: its pieces that are only there because of a return (their cell went below
+// zero), and whether that return is still with Darb (wait for it) or handed back (on the shelf, not confirmed).
+export function soldFromReturns(items: OrderItem[]): string[] {
+  const rows = listStock();
+  const back = returningStock();
+  const cells = new Set(items.map((i) => stockRowFor(i, rows)).filter((r) => r !== undefined));
+  return [...cells]
+    .filter((r) => r.quantity < 0)
+    .flatMap((r) => {
+      const mine = back.filter((b) => b.product === r.product && b.color === r.color && b.size === r.size);
+      if (!mine.length) return [];
+      const orders = mine.map((b) => `#${b.orderId}${b.atDarb ? " (لسا عند درب)" : " (درب سلّمتها، لسا ما انكبس «استلمت الراجع»)"}`);
+      return [`${r.product} · ${r.color} · ${r.size}: من راجع طلب ${orders.join(" أو ")}`];
+    });
 }

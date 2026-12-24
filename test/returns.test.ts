@@ -228,3 +228,51 @@ test("the stock page moves a cell by what was changed, never undoing an order ta
   assert.deepEqual(saveProductStock(SET, [{ color: "كحلي", size: "56", quantity: 14, base: 14 }, { color: "كحلي", size: "58", quantity: 4, base: 4 }], "الإدارة", ""), []);
   assert.equal(qty("كحلي", "56"), 14);
 });
+
+test("a piece coming back is sold by the AI, once; the stock table's own numbers don't move", async () => {
+  await import("../src/darbTrack.ts");
+  const { sellableStock, returnsButtonFrom } = await import("../src/store.ts");
+  const { missingStock, soldFromReturns, stockForPrompt } = await import("../src/stock.ts");
+  setProductStock(SET, [{ color: "خمري", size: "58", quantity: 1 }]);
+  const item = [{ product: SET, color: "خمري", size: "58", quantity: 1 }];
+  const sellable = () => sellableStock().find((r) => r.product === SET && r.color === "خمري")!.quantity;
+  const ship = (id: number, status: string, types: string[], at = Date.now() + 1000) => {
+    db.prepare("DELETE FROM darb_shipments WHERE id = ?").run(`d${id}`);
+    db.prepare("INSERT INTO darb_shipments (id, reference, status, created_at, synced_at, last_event_at, timeline) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+      `d${id}`, `SH${id}`, status, 1, at, at, JSON.stringify(types.map((type) => ({ type, text: type, at: 1 }))),
+    );
+    darb(id, status);
+  };
+
+  const first = order("خمري", "58");
+  ship(first, "delayed", ["booked", "delayed"]);
+  assert.equal(sellable(), 0); // on its way to its customer
+  assert.equal(missingStock(item).length, 1);
+  setOrderStatus(first, "cancelled");
+  assert.equal(sellable(), 0); // cancelled by us, Darb still carries it: may be redirected
+  setOrderStatus(first, "confirmed");
+  for (const status of ["returning", "returned", "released", "cancelled"]) {
+    ship(first, status, ["booked", status]);
+    assert.equal(sellable(), 1, status);
+    assert.equal(qty("خمري", "58"), 0, status);
+  }
+  ship(first, "cancelled", ["cancelled"]); // never picked up
+  assert.equal(sellable(), 0);
+  ship(first, "released", ["booked", "released"], returnsButtonFrom() - 1); // before the button: counted already
+  assert.equal(sellable(), 0);
+
+  ship(first, "returned", ["booked", "returned"]);
+  assert.match(stockForPrompt(), /خمري: available in 58/);
+  assert.deepEqual(missingStock(item), []);
+  assert.deepEqual(soldFromReturns(item), []); // nothing sold on it yet
+  order("خمري", "58"); // sold again while still at Darb
+  assert.equal(qty("خمري", "58"), -1);
+  assert.equal(sellable(), 0);
+  assert.equal(missingStock(item).length, 1); // not twice
+  assert.match(stockForPrompt(), /خمري: SOLD OUT/);
+  assert.match(soldFromReturns(item)[0]!, new RegExp(`#${first} \\(لسا عند درب\\)`));
+  ship(first, "released", ["booked", "released"]);
+  assert.deepEqual(receiveReturn(first, true, "x"), { pieces: 1 });
+  assert.equal(qty("خمري", "58"), 0);
+  assert.equal(sellable(), 0);
+});

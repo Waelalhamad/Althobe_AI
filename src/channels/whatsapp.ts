@@ -40,7 +40,7 @@ import { isBlacklisted, shouldAlert } from "../blacklist.js";
 import { customerLabel, dashboardLink, esc, notify, notifyError } from "../telegram.js";
 import { isMetaCustomer, metaSendImage, metaSendText, metaTyping } from "./meta.js";
 import { noteHandoff } from "../learning.js";
-import { customerNamed, markedFirst, missingStock, photoStock } from "../stock.js";
+import { customerNamed, markedFirst, missingStock, photoStock, soldFromReturns } from "../stock.js";
 import { trackingNote } from "../darbTrack.js";
 import { setShipmentLocation } from "../darb.js";
 import { autoConfirmGaps } from "../autoConfirm.js";
@@ -751,6 +751,9 @@ async function respond(customer: string) {
           gaps.length ? `⚠️ ناقص: ${gaps.join("، ")}، شيكو بالمحادثة قبل ما تبعتو لدرب` : "",
         ].filter(Boolean).join("\n"),
       });
+      // Sold on a piece that is coming back: the team knows where it is before sending the order to Darb.
+      const fromReturns = soldFromReturns(decision.order.items);
+      if (fromReturns.length) notify("order", `↩️ <b>طلب #${id} على قطعة راجعة</b>\n${fromReturns.map(esc).join("\n")}\nتأكدو إنها وصلت وسليمة قبل ما تبعتو الطلب لدرب.`);
       // A complete, plain order is confirmed at once (the team still sends it to Darb); the rest waits for the team.
       const needsTeam = await autoConfirmGaps(id, customer, decision.order);
       if (!needsTeam.length) {

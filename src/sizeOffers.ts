@@ -6,7 +6,7 @@
 // its own photos. Nothing here sends anything until the team switches an offer on.
 import crypto from "node:crypto";
 import { config } from "./config.js";
-import { db, hasSizes, isAiPaused, listStock, pauseAi, saveMessage, stockName, type StockRow } from "./store.js";
+import { db, hasSizes, isAiPaused, listStock, pauseAi, saveMessage, sellableStock, stockName, type StockRow } from "./store.js";
 import { customerWords, statedWeight, westernDigits } from "./campaignSignals.js";
 import { dataPath, saveFile } from "./media.js";
 import { addBackgroundNote, onBeforeReply, replyLater, sendImage, sendText } from "./channels/whatsapp.js";
@@ -529,7 +529,7 @@ async function run(customer: string, offer: SizeOffer, size: string, fresh = fal
   try {
     const before = getRequest(customer, offer.template);
     const already = new Set<number>(before && !fresh && before.size === size ? (JSON.parse(before.sent) as number[]) : []);
-    const all = pickPhotos(offerPhotos(offer.template), size, listStock());
+    const all = pickPhotos(offerPhotos(offer.template), size, sellableStock());
     const photos = all.filter((p) => !already.has(p.id)).slice(0, MAX_PHOTOS);
     setRequest(customer, offer.template, { status: "sending", size, sent: [...already] });
     if (!all.length) {
@@ -608,7 +608,7 @@ export function offerNote(customer: string): string | undefined {
     .all(customer, Date.now() - 7 * DAY) as RequestRow[];
   const lines: string[] = [];
   const asking: string[] = [];
-  const stock = listStock();
+  const stock = sellableStock();
   for (const r of rows) {
     const offer = getOffer(r.template);
     if (r.status === "asking") {
