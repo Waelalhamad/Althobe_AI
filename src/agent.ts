@@ -585,6 +585,9 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
     if (decision.action === "reply" && noSummary && !SUMMARY.test(decision.text)) {
       return { action: "reply", text: orderSummary(noSummary), photos, usage };
     }
+    if (decision.action === "reply" && silenceNote(decision.text) && !photos.length) {
+      return { action: "none", reason: decision.text.replace(/\s+/g, " ").slice(0, 200), usage };
+    }
     if (decision.action === "reply") {
       decision.text = withoutRepeatedCountry(decision.text, history, context.customerPhone);
       if (!decision.text && !photos.length) return { action: "none", reason: "كان بدو يسأل عن البلد مرة تانية بس", usage };
@@ -596,6 +599,8 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
         continue;
       }
       decision.text = withPaymentTerms(fixedStyle(decision.text), history);
+      // Still a note to itself after the rewrite.
+      if (talksAboutCustomer(decision.text)) return insteadOfNote(decision.text, photos, history, usage);
       // Still correcting itself after the rewrite: not sent, the team writes it.
       if (thinksAloud(decision.text)) {
         return {
@@ -626,6 +631,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       }
       // Still not perfect after one rewrite: the better draft goes out rather than silence or a handoff.
       const best = firstDraft && better(firstDraft.check, check) ? firstDraft : { text: decision.text, check };
+      if (best.check.note) return insteadOfNote(best.text, photos, history, usage);
       return { ...decision, text: best.text, photos, confidence: best.check.confidence, usage };
     }
     if (decision.action === "none") {
@@ -1033,6 +1039,22 @@ export const saysBooked = (text: string) => /تم\s*(ال)?حجز|تم\s*(ال)?
 export const bookedBefore = (history: ChatTurn[], background?: string) =>
   history.some((t) => t.role === "business" && saysBooked(t.text)) || /Has order #\d+ \(status: (?:new|confirmed)/.test(background ?? "");
 
+// What happens instead of sending the assistant's own note: queued photos go with a plain question; a customer who
+// asked or answered something goes to the team; a sticker or a thanks gets nothing.
+function insteadOfNote(text: string, photos: string[], history: ChatTurn[], usage: AiUsage): AgentDecision {
+  if (photos.length) return { action: "reply", text: "تفضل، هذي الصور 👌 شن اللون اللي عجبك؟", photos, usage };
+  const was = text.replace(/\s+/g, " ").slice(0, 300);
+  if (!answersUs(history) && !history.slice(history.findLastIndex((t) => t.role === "business") + 1).some((t) => /[?؟]/.test(t.text)))
+    return { action: "none", reason: `ملاحظة داخلية ما انبعتت: ${was}`, usage };
+  return {
+    action: "handoff",
+    reason: `المساعد كتب ملاحظة لحالو بدل رسالة للزبون، ما انبعت شي. ردّو على الزبون. كان رح يقول: ${was}`,
+    messageToCustomer: "",
+    silent: true,
+    usage,
+  };
+}
+
 // The order summary was sent (by the AI or the team) and the customer wrote after it.
 export function summaryAnswered(history: ChatTurn[]): boolean {
   const last = history.findLastIndex((t) => t.role === "business" && SUMMARY.test(t.text));
@@ -1155,6 +1177,16 @@ const wrongAccount = (text: string) => {
   return Boolean(ours) && [...text.matchAll(ACCOUNT)].some((m) => m[0].replace(/[\s-]/g, "").toUpperCase() !== ours);
 };
 
+// The model's own notes sent as the message: «بما أن المستخدم وافق على مشاهدة الألوان، نرسل صور…» went to a customer
+// (Dec 2026). It talks about the customer instead of to him, or names our tools and photo ids.
+const ABOUT_CUSTOMER =
+  /(?<![\p{L}\p{M}])[وف]?(?:ال|لل|بال)(?:مستخدم|مستخدمة|عميل|عميلة)(?![\p{L}\p{M}])|(?<![\p{L}\p{M}])(?:بما\s+[أا]ن|لأن|لان|حيث\s+[أا]ن)\s+(?:ال)?(?:زبون|زبونة)(?![\p{L}\p{M}])|(?<![\p{L}\p{M}])(?:الزبون|الزبونة)\s+(?:وافق|وافقت|طلب|طلبت|يريد|تريد|يبي|تبي|سأل|سألت|اختار|اختارت|قال|قالت|أرسل|ارسل|بعت)(?![\p{L}\p{M}])|\bthe (?:user|customer)\b|submit_order|send_product_photos|hand_off|no_reply_needed|photo[ _]?(?:check|ids?)|\bHIDDEN\b|SOLD OUT|\[p\d{1,3}\]|(?<![\w])p\d{2,3}(?![\w])/iu;
+// Its decision to stay silent, written as the message instead of calling no_reply_needed: «لا يحتاج رد، مجرد ملصق
+// بدون سؤال أو طلب جديد.» went to a customer who had sent a sticker (Dec 2026). It means: send nothing.
+const SILENCE_NOTE = /(?<![\p{L}\p{M}])(?:لا|ما|مش|مو|غير)\s*(?:ي|ت|م)?حتاج(?:ة|ش)?\s*(?:إلى|الى|ل)?\s*(?:ال|لل)?رد(?![\p{L}\p{M}])|(?:لا|ما\s*في(?:ش)?)\s*(?:حاجة|داعي)\s*(?:إلى|الى|ل)?\s*(?:ال|لل)?رد(?![\p{L}\p{M}])|مجرد\s+(?:ملصق|شكر|تفاعل|تأكيد|إيموجي|ايموجي)|no (?:reply|response) (?:is )?needed/iu;
+export const silenceNote = (text: string) => SILENCE_NOTE.test(text);
+export const talksAboutCustomer = (text: string) => ABOUT_CUSTOMER.test(text.replace(/https?:\/\/\S+/g, ""));
+
 export function styleProblems(text: string): string[] {
   const words = [...new Set([...text.matchAll(NOT_LIBYAN_WORD)].map((m) => m[1]))];
   const plain = text.replace(/https?:\/\/\S+/g, "").replace(ACCOUNT, "");
@@ -1166,6 +1198,9 @@ export function styleProblems(text: string): string[] {
     ...(latin > arabic ? ["It isn't in Arabic. Always answer in Arabic (Libyan dialect), whatever language the customer wrote in."] : []),
     ...(wrongAccount(text) ? [`The bank account number is wrong: copy it exactly from the knowledge (${ourAccount()}).`] : []),
     ...(messages > 2 ? [`It has ${messages} messages: at most 2 (usually one).`] : []),
+    ...(talksAboutCustomer(text)
+      ? ["It is a note to yourself, not a message: it talks ABOUT the customer («المستخدم»، «الزبون وافق…») or names a tool or photo id. The customer reads this. Write what you say TO them, in Libyan, short (with photos: e.g. «هذي ألوانه 👌 شن اللون اللي عجبك؟»)."]
+      : []),
     ...(selfCorrects(text)
       ? ["It corrects itself in the message (a slip, then «لا — غلط»/«نعيد» or the same word twice in a list). The customer only sees the final answer: write it clean, once, without the slip."]
       : []),
@@ -1363,6 +1398,7 @@ const CHECK_INSTRUCTIONS = `You check a reply our sales assistant wants to send 
    These are backed, don't list them: what the "Product details from the team" section says about a product (fabric, material…); a "CLEARANCE OFFER" price from the stock section for that color and size; a specific case of a general rule in the knowledge (free delivery to all Libyan cities → free delivery to Tripoli); plain rewording of the knowledge; anything said earlier in the chat by us or the customer (their name, color, size, city, what we sent); the order tracking lines in "This customer" (their order's stage at Darb Assabil: picked up soon, on the way, in their city and the courier calls, delivered); a place name the customer wrote (e.g. "الشويرف") is their Libyan town or area, even one you don't know, not a product; [sent product photo: ...] / [product photos] lines, which are our catalog photos; sending our photos, or sending one again when the customer asks to see it again; greetings and questions to the customer. Our own rules are fine too: quantity is 1 unless the customer said otherwise, an order summary that repeats what the customer gave, a total computed from the knowledge prices, the summary's payment line ("الدفع: كاش عند الاستلام" by default, "الدفع: تحويل مصرفي" when the customer asked to pay by transfer, accepting a transfer), asking for missing details, asking for their location on the map, what a photo the customer sent shows: which of our products and colors it is, or that its model isn't available now (the replier compared it with our product photos; you can't see photos, so don't question it), asking which color, size, country or address.
    Always list: any phone number or contact given as ours (we have none to give; the customer's number in their details is theirs).
 2. missed_questions: questions or requests in the customer's latest messages (after our last message) that the reply ignores or doesn't answer (the ad button's automatic text, e.g. "هل يمكنني الحصول على مزيد من المعلومات حول هذا؟" or "Can I get more info?", is only a hello: any answer about the product or price covers it), e.g. they asked the price and the reply only asks about the color. Empty if everything was answered, or if the customer asked nothing. Only what the customer asked: a question our rules say we should ask them (country, size, color) is not a missed question.
+   to_customer: is every line of the reply something our salesman says TO this customer? false when any line is the assistant's own note or decision: it describes the customer or the chat from outside («المستخدم وافق على…»، «مجرد ملصق بدون سؤال»), says what should be done or why nothing is («نرسل صور…»، «لا يحتاج رد»), or names a tool, an id or a file. A normal short line to the customer, in any wording, is true.
 3. confidence 0-100 that the reply is right to send as it is. Anything in either list means below ${MIN_CONFIDENCE}.
 Judge only the facts and the customer's questions, not our sales steps: a reply that doesn't ask the country, size or color yet, or style and wording, is not a problem for you.
 The customer's phone number, name and address are only needed when the order is being booked (the summary): never list a reply for not asking them, and never because we don't know the customer's number (customers from ads often write without one). A short reply to thanks or goodbye is fine as it is.`;
@@ -1377,15 +1413,17 @@ const CHECK_SCHEMA: OpenAI.Chat.Completions.ChatCompletionCreateParams["response
       properties: {
         not_in_knowledge: { type: "array", items: { type: "string" }, description: "Claims in the reply that the knowledge doesn't back, in Arabic." },
         missed_questions: { type: "array", items: { type: "string" }, description: "What the customer asked that the reply doesn't answer, in Arabic." },
+        to_customer: { type: "boolean", description: "Every line is said to the customer (false: a line is the assistant's own note)." },
         confidence: { type: "integer", description: "0-100." },
       },
-      required: ["not_in_knowledge", "missed_questions", "confidence"],
+      required: ["not_in_knowledge", "missed_questions", "to_customer", "confidence"],
       additionalProperties: false,
     },
   },
 };
 
-export type ReplyCheck = { confidence: number; unsure: string[]; missed: string[] };
+// note: it isn't a message to the customer but the assistant's note to itself: never sent.
+export type ReplyCheck = { confidence: number; unsure: string[]; missed: string[]; note?: boolean };
 
 // The same chat and customer facts the assistant saw, so earlier messages count as known.
 async function checkReply(history: ChatTurn[], context: CustomerContext, text: string, usage: AiUsage, startedAt: number): Promise<ReplyCheck> {
@@ -1412,21 +1450,23 @@ async function checkReply(history: ChatTurn[], context: CustomerContext, text: s
     const missed = list(parsed.missed_questions);
     let confidence = typeof parsed.confidence === "number" ? parsed.confidence : 0;
     if (unsure.length || missed.length) confidence = Math.min(confidence, MIN_CONFIDENCE - 1);
-    return { confidence, unsure, missed };
+    return { confidence, unsure, missed, note: parsed.to_customer === false };
   } catch {
     return { confidence: 0, unsure: [], missed: [] };
   }
 }
 
 // Low confidence alone (nothing listed) is a vague "doesn't fit": the reply goes out.
-const passes = (c: ReplyCheck) => c.confidence >= MIN_CONFIDENCE || (!c.unsure.length && !c.missed.length);
+const passes = (c: ReplyCheck) => !c.note && (c.confidence >= MIN_CONFIDENCE || (!c.unsure.length && !c.missed.length));
 // Made-up facts weigh more than an unanswered question.
 const better = (a: ReplyCheck, b: ReplyCheck) =>
+  Boolean(a.note) !== Boolean(b.note) ? !a.note :
   a.unsure.length !== b.unsure.length ? a.unsure.length < b.unsure.length : a.missed.length !== b.missed.length ? a.missed.length < b.missed.length : a.confidence > b.confidence;
 
 // What the reviewer found, for the one rewrite the assistant gets.
 function checkFeedback(check: ReplyCheck): string {
   const lines = [
+    ...(check.note ? ["- It is your own note about the chat, not a message to the customer. Write only what you say TO them, in Libyan. If nothing needs saying, there is nothing to write."] : []),
     ...check.missed.map((q) => `- The customer asked this and your reply doesn't answer it: ${q}`),
     ...check.unsure.map((c) => `- Not backed by the knowledge, remove or fix it: ${c}`),
   ];

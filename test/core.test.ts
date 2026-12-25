@@ -77,6 +77,19 @@ test("an ad screenshot's caption names the product", async () => {
   assert.equal(productInCaption("", products), undefined);
 });
 
+test("the assistant's note to itself is never a message to the customer", async () => {
+  const { talksAboutCustomer, styleProblems } = await import("../src/agent.ts");
+  for (const bad of [
+    "بما أن المستخدم وافق على مشاهدة الألوان، نرسل صور طقم سادة فرملة وجهين المتوفرة في المقاسات المناسبة.",
+    "الزبون وافق على الصور، نبعتوله الألوان", "نستدعي submit_order", "هذي p131 و p132", "The user wants photos", "نرد للعميل بالسعر",
+  ]) assert.ok(talksAboutCustomer(bad), bad);
+  for (const ok of ["هذي ألوانه 👌 شن اللون اللي عجبك؟", "كل زبون يقيسه قدام المندوب", "الزباين يحبوه هلبا", "485 دينار، والتوصيل مجاني", "https://fb.me/p131", "LY38046003000001234567890"]) assert.ok(!talksAboutCustomer(ok), ok);
+  const { silenceNote } = await import("../src/agent.ts");
+  for (const quiet of ["لا يحتاج رد، مجرد ملصق بدون سؤال أو طلب جديد.", "ما يحتاجش رد", "لا حاجة للرد", "No reply needed"]) assert.ok(silenceNote(quiet), quiet);
+  for (const ok of ["بمجرد يطلع يتابعوه معاك على طول", "ما تحتاج تدفع شي قبل الاستلام", "نردوا عليك توا", "ما في داعي تحوّل، كاش عند الاستلام"]) assert.ok(!silenceNote(ok), ok);
+  assert.ok(styleProblems("بما أن المستخدم وافق، نرسل الصور").some((p) => p.includes("note to yourself")));
+});
+
 test("our own summary has every line the team expects", () => {
   const text = orderSummary({
     name: "علي الهادي",
