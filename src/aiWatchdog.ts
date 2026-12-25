@@ -37,7 +37,10 @@ export function aiHealth(now = Date.now()): Health {
        JOIN (SELECT customer, MAX(id) AS id FROM messages WHERE history = 0 AND text NOT LIKE '[sent a reaction%' GROUP BY customer) last
          ON last.id = m.id
        WHERE m.role = 'customer' AND m.customer NOT LIKE 'cw:%' AND m.created_at BETWEEN ? AND ?
-         AND NOT EXISTS (SELECT 1 FROM ai_calls a WHERE a.customer = m.customer AND a.created_at >= m.created_at)`,
+         AND NOT EXISTS (SELECT 1 FROM ai_calls a WHERE a.customer = m.customer AND a.created_at >= m.created_at)
+         -- Seen, and only a «تمام» or a 👍: no AI call for those (three false alarms on the night of 2026-12-25).
+         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.conversation = 'wa:' || m.customer AND e.created_at >= m.created_at - 2000
+                         AND e.message LIKE 'customer only acknowledged%')`,
     )
     .all(now - 6 * 60 * MINUTE, now - WINDOW) as { customer: string }[];
   const silent = waiting.map((w) => w.customer).filter((c) => !aiBlockedReason(c) && !isAiPaused(c));

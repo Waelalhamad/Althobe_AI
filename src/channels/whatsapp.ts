@@ -538,6 +538,9 @@ export function answerWaiting(): { queued: number; withTeam: number } {
       withTeam++;
       continue;
     }
+    // A «تمام» or 👍 that ends the chat isn't waiting for anything (one got a needless answer hours later).
+    const last = db.prepare("SELECT text FROM messages WHERE customer = ? AND role = 'customer' AND history = 0 ORDER BY id DESC LIMIT 1").get(customer) as { text: string } | undefined;
+    if (!weAskedSomething(customer) && waitingAreAcknowledgements(customer) && !goesOnBuying(customer, last?.text ?? "")) continue;
     scheduleReply(`wa:${customer}`, 1000 + queued * 3000, () => respond(customer));
     queued++;
   }

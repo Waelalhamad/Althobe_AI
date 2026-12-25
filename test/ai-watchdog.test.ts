@@ -13,7 +13,7 @@ process.env.KNOWLEDGE_DIR = path.resolve("knowledge");
 process.env.TELEGRAM_BOT_TOKEN = "";
 process.env.AI_REPLIES = "on";
 
-const { db, recordAiCall, saveMessage, pauseAi, isAiPaused, getSetting, setSetting } = await import("../src/store.ts");
+const { db, recordEvent, recordAiCall, saveMessage, pauseAi, isAiPaused, getSetting, setSetting } = await import("../src/store.ts");
 const { aiHealth, checkAiHealth } = await import("../src/aiWatchdog.ts");
 setSetting("ai_replies", "on");
 
@@ -57,6 +57,8 @@ test("customers the assistant never looked at for half an hour count as silence;
   saveMessage({ customer: "218910000024", role: "customer", source: "customer", text: "وين طلبي", createdAt: old });
   pauseAi("218910000024", "team replied");
   saveMessage({ customer: "218910000025", role: "customer", source: "customer", text: "مرحبا", createdAt: now - 5 * MIN }); // too recent
+  saveMessage({ customer: "218910000026", role: "customer", source: "customer", text: "👍", createdAt: old }); // seen, nothing to answer
+  recordEvent("wa:218910000026", "customer only acknowledged; no reply needed");
   assert.deepEqual(aiHealth(now).silent.sort(), ["218910000021", "218910000022"]);
 });
 
