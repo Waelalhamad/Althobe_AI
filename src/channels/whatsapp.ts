@@ -4,7 +4,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { config } from "../config.js";
-import { addressGaps, checkPhoto, decideReply, MAP_LINK, type ChatTurn, type CollectedOrder } from "../agent.js";
+import { addressGaps, checkPhoto, decideReply, goesOn, MAP_LINK, type ChatTurn, type CollectedOrder } from "../agent.js";
 import { listCatalog, photoLabel, publicPhotoUrl } from "../catalog.js";
 import { downloadWhatsAppMedia, fileAsDataUrl, saveFile, transcribe } from "../media.js";
 import {
@@ -250,7 +250,7 @@ export function receiveCustomerMessage(message: IncomingMessage) {
     const quoted = target ? ` to: «${target.text.replace(/\s+/g, " ").slice(0, 200)}»` : "";
     text = `[sent a reaction ${emoji}${quoted}]`;
     needsReply = Boolean(target?.isOurLast && /[؟?]/.test(target.text));
-  } else if (message.isText && isAcknowledgement(text) && !weAskedSomething(customer)) {
+  } else if (message.isText && isAcknowledgement(text) && !weAskedSomething(customer) && !goesOnBuying(customer, text)) {
     // "تمام" / "شكرا" to a message of ours that asked nothing: a seller doesn't answer it with another "تمام".
     needsReply = false;
   }
@@ -325,6 +325,9 @@ export function isAcknowledgement(text: string): boolean {
 // before them). If the customer wrote more than acknowledgements since, or we never wrote, the AI decides.
 // Our "we'll check and come back" promise: the customer's "تمام" or 👍 to it still waits for the answer.
 const PROMISE = /نتأكدلك|نتاكدلك|نرجعلك|نشوفلك|نخبرك/;
+// An offer waits for a yes too, without a question mark: «إذا تبي نوريك طقم فيه 64 نقدر», and the customer's «ماشى»
+// got no answer (he wanted two sets, Dec 2026).
+const OFFER = /(?:إذا|اذا|لو|كان)\s+(?:تبي|تحب|حاب|حابب|تبيه|تبيها)|(?<!\p{L})(?:نوريك|نبعتلك|نبعثلك|نحجزلك|نجهزهولك|نجهزهالك|نثب[ّ]?تلك|ابعتلي|قولي|قوللي)(?!\p{L})/u;
 
 function weAskedSomething(customer: string): boolean {
   const rows = db
@@ -338,7 +341,16 @@ function weAskedSomething(customer: string): boolean {
   if (rows.slice(0, lastOurs).some((m) => !isAcknowledgement(m.text))) return true;
   const ours = rows.slice(lastOurs);
   const end = ours.findIndex((m) => m.role !== "business");
-  return (end < 0 ? ours : ours.slice(0, end)).some((m) => /[؟?]/.test(m.text) || PROMISE.test(m.text));
+  return (end < 0 ? ours : ours.slice(0, end)).some((m) => /[؟?]/.test(m.text) || PROMISE.test(m.text) || OFFER.test(m.text));
+}
+
+// «تمام» to our price, delivery or offer with nothing booked: they are buying, the AI takes the next step (see goesOn).
+function goesOnBuying(customer: string, text: string): boolean {
+  const ours = db
+    .prepare("SELECT source, text FROM messages WHERE customer = ? AND role = 'business' AND history = 0 AND text NOT LIKE '[sent %' ORDER BY id DESC LIMIT 1")
+    .get(customer) as { source: string; text: string } | undefined;
+  const open = db.prepare("SELECT 1 FROM orders WHERE customer = ? AND status IN ('new', 'confirmed') AND created_at > ?").get(customer, Date.now() - 14 * 86_400_000);
+  return Boolean(ours && ours.source === "ai" && !open && goesOn(text, ours.text));
 }
 
 function onStaffMessage(echo: WaMessage) {
@@ -546,7 +558,7 @@ export function answerIfWaiting(customer: string): boolean {
   if (!last || !owed || last.created_at < Date.now() - 23 * 60 * 60 * 1000) return false;
   if (aiBlockedReason(customer) || isAiPaused(customer)) return false;
   // "تمام" to the team's "تم تثبيت الطلب": nothing to answer.
-  if (!weAskedSomething(customer) && waitingAreAcknowledgements(customer)) return false;
+  if (!weAskedSomething(customer) && waitingAreAcknowledgements(customer) && !goesOnBuying(customer, last.text)) return false;
   scheduleReply(`wa:${customer}`, 1000, () => respond(customer));
   return true;
 }

@@ -90,6 +90,27 @@ test("the assistant's note to itself is never a message to the customer", async 
   assert.ok(styleProblems("بما أن المستخدم وافق، نرسل الصور").some((p) => p.includes("note to yourself")));
 });
 
+test("the same question isn't asked twice in a chat", async () => {
+  const { repeatedQuestion } = await import("../src/agent.ts");
+  const history = [{ role: "business" as const, text: "حياك الله استاذ 😊\nشن اللون اللي عجبك؟" }, { role: "customer" as const, text: "كم السعر" }];
+  assert.equal(repeatedQuestion("485 دينار، والدفع عند الاستلام 👌 شن اللون اللي عجبك استاذ؟", history), "شن اللون اللي عجبك");
+  assert.equal(repeatedQuestion("485 دينار 👌 قولي وزنك تقريباً ونقولك مقاسك؟", history), undefined);
+  assert.equal(repeatedQuestion("باهي استاذ", history), undefined);
+  const summary = "المنتج: طقم عربي رسمي\nاللون: كحلي\nنثبّتلك الطلب استاذ؟";
+  assert.equal(repeatedQuestion(summary, [{ role: "business", text: summary }]), undefined);
+});
+
+test("a short yes while buying goes on; after a goodbye or a booking it doesn't", async () => {
+  const { goesOn, barePrice } = await import("../src/agent.ts");
+  assert.ok(goesOn("تمام", "كاش عند الاستلام أو تحويل، اللي يريحك 👌"));
+  assert.ok(goesOn("ماشى", "أكبر مقاس عندنا فيه 62، وإذا تبي نوريك طقم فيه 64 نقدر 👌"));
+  for (const [t, ours] of [["تمام", "على راحتك استاذ، وقت ما تبي احنا حاضرين 🙏"], ["تمام", "تم الحجز استاذ 🙏 الفريق يتواصل معاك لتأكيد موعد التوصيل"], ["شكرا", "485 دينار والتوصيل مجاني"], ["👍", "485 دينار والتوصيل مجاني"]]) assert.ok(!goesOn(t!, ours!), t + ours);
+  assert.ok(barePrice("485 دينار، والتوصيل مجاني", []));
+  assert.equal(barePrice("485 دينار، قماش تويوبو ياباني، والتوصيل مجاني", []), undefined);
+  assert.equal(barePrice("485 دينار", [{ role: "business", text: "485 دينار، قماش ياباني" }]), undefined);
+  assert.equal(barePrice("385 دينار، والتوصيل مجاني", []), undefined);
+});
+
 test("our own summary has every line the team expects", () => {
   const text = orderSummary({
     name: "علي الهادي",

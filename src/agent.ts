@@ -87,6 +87,8 @@ const INSTRUCTIONS = `You are part of the sales team of our store, chatting with
   - A returning customer (they wrote to us before, or have an order): don't pitch from scratch. Greet them as someone we know and help with what they write. Only mention an order if "This customer" lists one ("Has order #..."); never assume a previous order otherwise. Questions about an existing order are handed off.
 - A direct question gets a short direct answer to just that: "شن طولها؟" → the length («حوالي 140 سم، طويلة وما تلمسش الأرض 👌»), nothing about weight or size. Don't tack another step on to it (the weight, the size, the name, booking); at most one easy question that fits where the chat is, like the color if they haven't picked one yet.
 - First answer every question in the customer's latest messages (e.g. "طريقة الدفع؟" → the payment options from the knowledge), then move on. Never skip a question to ask about color or size.
+- Until the order is booked, a short "تمام", "باهي", "ماشي" or "اوك" after our price, our answer or our offer means go on: take the next missing step at once (color, then weight, then name and phone). Never answer it with only "تمام استاذ 🙏". Only when they are saying goodbye, thanking us or said they'll think: one kind line.
+- Never ask the same question twice in a chat: they saw «شن اللون اللي عجبك؟» and didn't answer it, so ask another way (a choice of two colors we have, or their weight: «قولي وزنك تقريباً ونقولك مقاسك»).
 - End almost every reply with ONE easy question that moves to the next step: the product's choices (color, size...) → name, phone and area → confirm. Never ask more than two things at once.
 - Assume the sale in a friendly way: "نحجزلك الفضي مقاس 58؟" is better than "هل تريد الطلب؟".
 - Convince first, then book. Asking for the name too early ("ابعتلي اسمك باش نحجزلك" while they're still looking) annoys customers. Ask for the name and phone only once they show they want it: they chose (color/model, and size if the product has sizes), asked how to order, or said yes, and have no open question or doubt left. While they're still asking or hesitating, answer and build value (the quality, the photos, free delivery, paying only after they see it) instead of asking for details. Offer to book at most once until they answer it; never end every message with "نحجزلك؟". When you ask for the details, ask softly, as an offer: "باهي استاذ 👌 كان حاب نجهزهالك، ابعتلي اسمك ورقمك".
@@ -592,7 +594,16 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       decision.text = withoutRepeatedCountry(decision.text, history, context.customerPhone);
       if (!decision.text && !photos.length) return { action: "none", reason: "كان بدو يسأل عن البلد مرة تانية بس", usage };
       if (!decision.text) return { ...decision, photos, usage };
-      const style = [...styleProblems(decision.text), ...priceProblems(decision.text, history)];
+      const again = repeatedQuestion(decision.text, history);
+      const bare = barePrice(decision.text, history);
+      const style = [
+        ...styleProblems(decision.text),
+        ...priceProblems(decision.text, history),
+        ...(bare ? [bare] : []),
+        ...(again
+          ? [`You already asked «${again}؟» in this chat and they didn't answer it. Keep the rest, but end with a different easy question that moves the sale on: their weight if we don't know it («قولي وزنك تقريباً ونقولك مقاسك؟»), or a choice between two colors in stock («تميل للكحلي ولا الأسود؟»). If they asked something, answer it first.`]
+          : []),
+      ];
       if (style.length && !restyled && round < 4) {
         restyled = true;
         input.push(...outputItems(response, toolResults), { role: "developer", content: styleFeedback(style) });
@@ -635,10 +646,12 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       return { ...decision, text: best.text, photos, confidence: best.check.confidence, usage };
     }
     if (decision.action === "none") {
-      if (silenceRefused || !answersUs(history)) return { ...decision, usage };
+      const goOn = goesOn(history.at(-1)?.text ?? "", lastOurs(history)) && !bookedBefore(history, context.background);
+      if (silenceRefused || !(goOn || answersUs(history))) return { ...decision, usage };
       silenceRefused = true;
-      const refusal =
-        "Not no_reply_needed: we asked the customer something and they answered it (or they sent details, like a number). Answer what they sent and carry on (the next detail the order needs, or the summary).";
+      const refusal = goOn
+        ? "Not no_reply_needed: their short yes means go on, and nothing is booked yet. Take the next missing step now in one short message: if you offered to show something, show it (send_product_photos) with its name and price; else the color, their weight, or the name and phone, whichever comes next."
+        : "Not no_reply_needed: we asked the customer something and they answered it (or they sent details, like a number). Answer what they sent and carry on (the next detail the order needs, or the summary).";
       input.push(...outputItems(response, [], refusal));
       continue;
     }
@@ -695,10 +708,10 @@ First, "stage": where the chat stands, judged by the customer's LAST message and
 - "upset": a complaint, a problem, or they are angry;
 - "with_team": they have an order, or the chat was handed to the team;
 - "nothing_asked": our last message didn't ask them anything.
-Then "message": only for "choosing" (otherwise empty). Follow the "follow-up" part of the "how we talk" document if there is one. Pick up exactly where it stopped (e.g. the color or size they were choosing, or one helpful line); never ask about a choice that never came up. End with one easy question. No pressure, no fake urgency, no discount or anything not in the knowledge; don't repeat the price or the photos; don't greet again or apologize for writing. Same style and dialect rules as all your messages (the words to avoid too).${
+Then "message": only for "choosing" (otherwise empty). Follow the follow-up part («رسالة المتابعة») of the product's own document if it has one, else the one of the "how we talk" document. Pick up exactly where it stopped (e.g. the color or size they were choosing, or one helpful line); never ask about a choice that never came up. End with one easy question. No pressure, no fake urgency, no discount or anything not in the knowledge; don't repeat the price or the photos; don't greet again or apologize for writing. Same style and dialect rules as all your messages (the words to avoid too).${
       context.variant === "B"
         ? `
-This message also reassures, then asks to book: "التوصيل مجاني والدفع عند الاستلام" and "نحجزلك؟", fitted to where it stopped. E.g. after the price or the color question: "شن رأيك استاذ؟ التوصيل مجاني والدفع عند الاستلام، نحجزلك؟ 😊"; after the size question: "لقيت مقاسك استاذ؟ قولي وزنك ونختارلك 👌 والتوصيل مجاني والدفع عند الاستلام"; while giving their details: "نكمّلو الحجز استاذ؟ ناقصنا بس الاسم والعنوان". Not "لقيت اللون اللي يعجبك؟" alone.`
+This message also reassures, then asks to book: "التوصيل مجاني والدفع عند الاستلام" and "نحجزلك؟", fitted to where it stopped. E.g. after the price or the color question: "شن رأيك استاذ؟ التوصيل مجاني والدفع عند الاستلام، نحجزلك؟ 😊"; after the size question: "لقيت مقاسك استاذ؟ قولي وزنك ونختارلك 👌 والتوصيل مجاني والدفع عند الاستلام"; while giving their details: "نكمّلو الحجز استاذ؟ ناقصنا بس الاسم والعنوان". Not "لقيت اللون اللي يعجبك؟" alone. When the product's own document has a follow-up line, use its reason to want the product instead of the delivery line, and its question.`
         : ""
     }`,
   });
@@ -1214,11 +1227,28 @@ export const selfCorrects = (text: string) => SELF_CORRECTION.test(text) || REPE
 // Only the clear «لا — غلط. نعيد» stops the message after the rewrite; a word twice can be right («ما عندنا، عندنا كاش»).
 const thinksAloud = (text: string) => SELF_CORRECTION.test(text);
 
+// The dearer set's price said the first time as a number alone: it goes with one reason it's worth it.
+const WORTH = /ياباني|جاكيت|شتوي|كيس قماش/;
+export function barePrice(text: string, history: ChatTurn[]): string | undefined {
+  if (!/485|٤٨٥/.test(text) || WORTH.test(text) || SUMMARY.test(text) || history.some((t) => t.role === "business" && /485|٤٨٥/.test(t.text))) return undefined;
+  return "It gives 485 as a bare number. Add ONE short reason right after it, from the product's document (e.g. «قماش تويوبو ياباني شتوي وسديري بقصة جاكيت»), then the free delivery and cash on delivery, then the question. Keep it to 2-3 short lines.";
+}
+
+// The question we end with, already asked word for word: «شن اللون اللي عجبك؟» after the photos, again after the price,
+// again after «غالي». They saw it and didn't answer it: 33 of the first 48 of the Dec 2026 ad stopped right there.
+const questionsOf = (text: string) =>
+  [...text.matchAll(/[^؟?.!،\n👌😊🙏]+(?=[؟?])/gu)].map((m) => m[0].replace(/(?<!\p{L})(?:استاذة?|استاذي)(?!\p{L})/gu, "").replace(/[^\p{L}\p{N} ]/gu, "").replace(/\s+/g, " ").trim()).filter((q) => q.length > 5);
+export function repeatedQuestion(text: string, history: ChatTurn[]): string | undefined {
+  const before = new Set(history.filter((t) => t.role === "business").slice(-12).flatMap((t) => questionsOf(t.text)));
+  // The summary's «نثبّتلك الطلب؟» is asked again after a change, rightly.
+  return SUMMARY.test(text) ? undefined : questionsOf(text).find((q) => before.has(q));
+}
+
 // The price never goes alone: "free delivery, cash on delivery" with it, the reassurance our team chose
 // (not "try it before you pay", which brings orders that come back). A customer from the ad who didn't ask
 // the price gets the product and photos first: those buy more (7.8% against 4.4%, Oct 2026).
 // The set's price only: another product's delivery terms may differ, so its price is left as the knowledge says.
-const PRICE = /385|٣٨٥/;
+const PRICE = /[34]85|٣٨٥|٤٨٥/; // the main set and «طقم عربي رسمي»
 const PRICE_ASK = /(?<!\p{L})(?:ب?كم|ب?كام|ب?قداش|قديش|السعر|سعر\S*|بسعر|ثمن\S*|الثمن)(?!\p{L})|price|how much/iu;
 const CASH_ON_DELIVERY = /الاستلام|عند الوصول|تحويل/;
 
@@ -1232,7 +1262,7 @@ export function priceProblems(text: string, history: ChatTurn[]): string[] {
       ? ["It gives the price, but the customer didn't ask for it: in this first reply, greet, say what the set is in one line and ask which color (photos first), without the price. Give it when they ask."]
       : []),
     ...(!CASH_ON_DELIVERY.test(text) && !saidBefore(history, CASH_ON_DELIVERY)
-      ? ["The price goes with \"والتوصيل مجاني لباب بيتك والدفع عند الاستلام\" in the same sentence (e.g. \"385 دينار، والتوصيل مجاني لباب بيتك والدفع عند الاستلام 😊\")."]
+      ? ["The price goes with \"والتوصيل مجاني لباب بيتك والدفع عند الاستلام\" in the same sentence (right after the price you wrote; keep that price)."]
       : []),
   ];
 }
@@ -1275,6 +1305,17 @@ export function confirmedSummary(history: ChatTurn[]): boolean {
 }
 const SUMMARY_YES_REFUSAL =
   "Not a handoff: the customer just confirmed the order summary (their short yes answers our «نثبتلك الطلب؟»). With a bank transfer it does NOT mean they already paid. Call submit_order now with the summary's details, then reply that the order is booked and, for a transfer, to send the receipt photo once they transfer.";
+
+// A short yes in the middle of buying is «go on», not the end: we had just given a price, the delivery, the payment, a
+// size or an offer, nothing is booked, and nobody was saying goodbye. Of Nov-Dec 2026's customers who said «تمام» 40%
+// ordered; the assistant often stayed silent on it.
+const GO_ON = /^(?:تمام|تمامم*|باهي|باهى|ماشي|ماشى|اوك|اوكي|ok|okay|حاضر|طيب|زين|توكل على الله|على بركة الله)[\s.!،👌👍🙏✅]*$/iu;
+const FAREWELL = /على راحتك|وقت ما (?:تحب|تبي|تجهز|تجهزوا)|بسلامة|العفو|حاضرين|فيك بارك|تم\s*(?:ال)?حجز|نرجعلك|يتواصل/;
+const SELLING = /دينار|التوصيل|الدفع|كاش|مقاس|الألوان|اللون|متوفر|طقم|فروة|نوريك/;
+export function goesOn(theirs: string, ourLast: string): boolean {
+  return GO_ON.test(theirs.replace(/^\[answering our message «[\s\S]*?»\]\s*/, "").trim()) && SELLING.test(ourLast) && !FAREWELL.test(ourLast);
+}
+const lastOurs = (history: ChatTurn[]) => history[history.findLastIndex((t) => t.role === "business")]?.text ?? "";
 
 function answersUs(history: ChatTurn[]): boolean {
   const lastOurs = history.findLastIndex((t) => t.role === "business");

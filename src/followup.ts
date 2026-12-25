@@ -1,6 +1,6 @@
 // Automatic follow-up: one gentle message to a WhatsApp customer who went quiet after the AI's last reply.
 // Research and our own chats say the first follow-up brings most of the extra replies and more becomes pushy
-// (docs/sales-research.md), so a customer gets one follow-up ever (1270 a week brought 18 orders), only:
+// (docs/sales-research.md), so a customer gets one follow-up in 21 days (1270 a week brought 18 orders), only:
 // - when the AI may answer this customer (AI replies on, test numbers, not paused by the team);
 // - inside working hours (the supervisor's) and WhatsApp's 24-hour window;
 // - when the customer hasn't said it's too expensive or not now ("غالي", "بعد المرتب", "نفكر");
@@ -101,8 +101,8 @@ function candidates(s: FollowUpSettings): Candidate[] {
         c.afterId &&
         c.customerAt > now - WINDOW &&
         !db.prepare("SELECT 1 FROM followups WHERE after_id = ?").get(c.afterId) &&
-        // One follow-up per customer, ever.
-        !db.prepare("SELECT 1 FROM followups WHERE customer = ? AND sent = 1").get(c.customer)
+        // One follow-up per customer in 21 days: someone back from a new ad for a new product is a new chat.
+        !db.prepare("SELECT 1 FROM followups WHERE customer = ? AND sent = 1 AND created_at > ?").get(c.customer, now - 21 * 24 * HOUR)
       );
     }) as Candidate[];
 }

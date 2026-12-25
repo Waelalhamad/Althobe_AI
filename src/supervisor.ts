@@ -819,6 +819,8 @@ export function startSupervisor() {
       const { answerWaiting } = await import("./channels/whatsapp.js");
       await checkAiHealth(answerWaiting).catch((e) => log("watchdog", `check failed: ${String(e)}`));
       checkBookedWithoutOrder();
+      const { tellHotLeads } = await import("./hotLeads.js"); // it imports this file (working hours)
+      await tellHotLeads().catch((e) => log("hot-leads", `failed: ${String(e)}`));
       runChecks();
       if (ticks % 6 === 1) await runReviews();
       const s = supervisorSettings();
