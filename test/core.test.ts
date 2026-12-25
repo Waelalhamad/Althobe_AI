@@ -33,6 +33,17 @@ test("size for weight follows the size table", () => {
   assert.equal(sizeForWeight(130), undefined);
 });
 
+test("the set that also comes in 54 gives it up to 70 kg; the others start at 56", async () => {
+  const { setProductStock } = await import("../src/store.ts");
+  setProductStock("طقم عربي ثلاث قطع", [{ color: "أسود", size: "56", quantity: 1 }]);
+  setProductStock("طقم عربي رسمي", [{ color: "أسود", size: "54", quantity: 1 }, { color: "أسود", size: "56", quantity: 1 }]);
+  assert.equal(sizeForWeight(68, "طقم عربي رسمي"), "54");
+  assert.equal(sizeForWeight(70, "طقم عربي رسمي"), "54");
+  assert.equal(sizeForWeight(71, "طقم عربي رسمي"), "56");
+  assert.equal(sizeForWeight(68, "طقم عربي ثلاث قطع"), "56");
+  assert.equal(sizeForWeight(68, ""), "56");
+});
+
 test("an order needs a summary the customer answered", () => {
   const details = { role: "customer" as const, text: "علي الهادي طبرق جوار قهوت الاقواس 0944569150" };
   const summary = { role: "business" as const, text: "المنتج: طقم عربي 3 قطع\nنثبّتلك الطلب استاذ؟" };

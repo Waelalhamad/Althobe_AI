@@ -942,7 +942,14 @@ export function libyanMobile(phone: string): boolean {
 
 // The size for a weight, from the size table in the knowledge ("| من 81 إلى 90 كغ | 58 |"), so the team's edits
 // count. undefined above the table's last row, or when the table isn't found.
-export function sizeForWeight(kg: number): string | undefined {
+// product: one that also comes in 54 («طقم عربي رسمي», Dec 2026) gives it up to 70 kg; the other sets start at 56.
+const SMALLEST = { size: "54", upTo: 70 };
+export function sizeForWeight(kg: number, product?: string): string | undefined {
+  if (kg <= SMALLEST.upTo && product) {
+    const stock = listStock();
+    const kept = stockProductFor(product, stock);
+    if (kept && stock.some((r) => r.product === kept && r.size === SMALLEST.size)) return SMALLEST.size;
+  }
   const rows = [...loadKnowledge().matchAll(/\|\s*(?:حتى|من\s*\d+\s*(?:إلى|الى|-))\s*(\d+)\s*(?:كغ|كيلو|kg)[^|]*\|\s*(\d{2})\s*\|/g)]
     .map((m) => ({ upTo: Number(m[1]), size: m[2]! }))
     .sort((a, b) => a.upTo - b.upTo);

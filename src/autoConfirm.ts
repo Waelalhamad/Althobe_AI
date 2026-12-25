@@ -21,9 +21,10 @@ export async function autoConfirmGaps(id: number, customer: string, order: Colle
   // The size must be the one the size table gives for the weight the customer said.
   if (sized.length && !order.weightKg) gaps.push("ما في وزن");
   else if (sized.length && order.weightKg) {
-    const fits = sizeForWeight(order.weightKg);
-    if (!fits) gaps.push(`الوزن ${order.weightKg} كغ أكبر من جدول المقاسات`);
-    else if (sized.some((i) => String(i.size).trim() !== fits)) gaps.push(`الوزن ${order.weightKg} كغ بيجيه ${fits}، والمطلوب غيره`);
+    const kg = order.weightKg;
+    // Per item: one set also comes in 54.
+    const wrong = sized.map((i) => ({ fits: sizeForWeight(kg, i.product), size: String(i.size).trim() })).find((x) => x.fits !== x.size);
+    if (wrong) gaps.push(wrong.fits ? `الوزن ${kg} كغ بيجيه ${wrong.fits}، والمطلوب غيره` : `الوزن ${kg} كغ أكبر من جدول المقاسات`);
   }
   if (/مسؤولي|الفريق يحدد|الفريق يأكد|يتأكد/.test(order.notes)) gaps.push("بالملاحظات شي للفريق");
 
