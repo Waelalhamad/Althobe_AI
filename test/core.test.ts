@@ -53,6 +53,30 @@ test("an order needs a summary the customer answered", () => {
   assert.equal(summaryAnswered([details, summary, { role: "customer", text: "تم" }]), true);
 });
 
+test("a summary without «المنتج:» still counts once confirmed; a booking with no order is caught", async () => {
+  const { saysBooked, bookedBefore } = await import("../src/agent.ts");
+  const summary = { role: "business" as const, text: "المقاس: 62\nالاسم: محمد\nالرقم: 0912345678\nالمدينة: بنغازي\nاللون: رصاصي\nنثبّت الطلب استاذ؟" };
+  assert.equal(summaryAnswered([summary, { role: "customer", text: "تمام" }]), true);
+  // Asking for the details isn't a summary.
+  assert.equal(summaryAnswered([{ role: "business", text: "مقاسه 58.\nالاسم: ؟\nالرقم: ؟" }, { role: "customer", text: "تمام" }]), false);
+  assert.ok(saysBooked("تمام استاذ، تم الحجز 🙏"));
+  assert.ok(!saysBooked("إذا تم الحجز اليوم يوصلك بكرا"));
+  assert.ok(!saysBooked("نحجزلك الكحلي؟"));
+  assert.equal(bookedBefore([summary]), false);
+  assert.equal(bookedBefore([{ role: "business", text: "تم الحجز 🙏" }]), true);
+  assert.equal(bookedBefore([], "Has order #12 (status: confirmed, 1 days ago)."), true);
+  assert.equal(bookedBefore([], "Has order #12 (status: delivered, 30 days ago)."), false);
+});
+
+test("an ad screenshot's caption names the product", async () => {
+  const { productInCaption } = await import("../src/agent.ts");
+  const products = ["طقم عربي ثلاث قطع", "طقم عربي رسمي", "طقم سادة فرملة وجهين", "طقم سادة فرملة حادّة", "طقم مطرز موج/شتوي", "فروة أبو شهري مطرز شبك"];
+  assert.equal(productInCaption("شركة الثوب العربي الزي العربي والطقم الرسمي... في لبسة وحدة ... المزيد", products), "طقم عربي رسمي");
+  assert.equal(productInCaption("شركة الثوب العربي دردشة على واتساب", products), undefined);
+  assert.equal(productInCaption("طقم عربي ثلاث قطع", products), undefined); // every set is three pieces: the look decides
+  assert.equal(productInCaption("", products), undefined);
+});
+
 test("our own summary has every line the team expects", () => {
   const text = orderSummary({
     name: "علي الهادي",

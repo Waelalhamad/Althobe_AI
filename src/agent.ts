@@ -464,6 +464,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
   let summaryYesRefused = false;
   let smallDiscount = false;
   let silenceRefused = false;
+  let bookedRefused = false;
   // A reply in the wrong dialect or language (or more than 2 messages) gets one rewrite too, then is fixed and sent.
   let restyled = false;
   // An order missing a detail (a full phone, a size) goes back to the model once per round, to ask the customer.
@@ -566,6 +567,19 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
     // team sees what's missing (see addressGaps), rather than a "booked" customer with no order.
     if (decision.action === "reply" && refusedOrder && /تم\s*(ال)?حجز|تم\s*تثبيت|ثبتنالك|انحجز/.test(decision.text)) {
       return { ...refusedOrder, messageToCustomer: decision.text, usage };
+    }
+    // "تم الحجز" with no order saved in this chat: the customer waits for a set nobody will send (Dec 2026).
+    if (decision.action === "reply" && !bookedRefused && round < 4 && saysBooked(decision.text) && !bookedBefore(history, context.background)) {
+      bookedRefused = true;
+      input.push(
+        ...outputItems(response, toolResults),
+        {
+          role: "developer",
+          content:
+            "NOT sent: you tell the customer it's booked, but no order is saved. If they confirmed the order summary, call submit_order now with its details. If they haven't seen the full summary, send it (product, color, size, quantity, name, phone, address, total) ending with «نثبّتلك الطلب استاذ؟». If a detail is missing, ask for it. Never say «تم الحجز» without submit_order.",
+        },
+      );
+      continue;
     }
     // Refused for a missing summary and the model still didn't write one: our own summary goes instead.
     if (decision.action === "reply" && noSummary && !SUMMARY.test(decision.text)) {
@@ -790,6 +804,8 @@ const ORDER_DRAFT_SCHEMA = (() => {
 
 const PHOTO_CHECK_INSTRUCTIONS = `You compare a photo a customer sent to a clothing store with the store's current product photos. The current product photos show everything the store sells now.
 Decide if the customer's photo shows the SAME MODEL as one of them. Same model = same cut, same embroidery or none, same collar, same pockets and vest. The color, the logo, the person, the pose and the background don't count: one model comes in several colors.
+- Each of our photos comes with the model's name and what the team wrote about it. The vest tells our sets apart: a lapel collar like a suit jacket with front buttons and flap pockets is not a plain collarless vest, even in the same color. When several of our models look alike, pick the one whose vest matches, not the one whose color matches.
+- A screenshot of our own ad (logo or name «شركة الثوب العربي» on the post) shows one of our models: go by the vest and by the product's name written in the ad.
 - "ours": the same model as our current photos (give the closest photo id and its color).
 - "other_model": a clothing product, but a different model: an old ad of the store (its logo on a different design) or another store's product (another logo or brand). Say in a few words what differs (e.g. "embroidered collar and chest", "another store's logo «...»").
 - "not_a_product": not a photo of clothing (a receipt, a text screenshot, a place, a person's face).
@@ -798,16 +814,47 @@ Decide if the customer's photo shows the SAME MODEL as one of them. Same model =
 const PHOTO_CHECK_SCHEMA = {
   type: "object",
   properties: {
+    caption: { type: "string", description: "All the Arabic words written on the photo, copied as they are: the big title AND the small caption line next to or under the page's name (a screenshot of an ad or post). Empty when there are none." },
     kind: { type: "string", enum: ["ours", "other_model", "not_a_product", "unclear"] },
     photo_id: { type: "string", description: "The closest current product photo id when kind is ours, else empty." },
     color: { type: "string", description: "The color as named in that photo, when kind is ours, else empty." },
     reason: { type: "string", description: "A few words: what differs, or why it's unclear." },
   },
-  required: ["kind", "photo_id", "color", "reason"],
+  required: ["caption", "kind", "photo_id", "color", "reason"],
   additionalProperties: false,
 } as const;
 
+// The product a post's caption names, by a word only that product's name has («الطقم الرسمي» → «طقم عربي رسمي»).
+// The vest's collar can't be told from a small ad screenshot, but the ad's own words can be read (Dec 2026).
+const plainWord = (w: string) => stockName(w).replace(/^و?ال(?=\S{3,})/, "");
+const NOT_TELLING = new Set(["طقم", "عربي", "ثوب", "ثلاث", "قطع", "ابيض", "ساده", "فروه", "ابو"].map(plainWord));
+export function productInCaption(caption: string, products: string[]): string | undefined {
+  const wordsOf = (t: string) => new Set(t.split(/[^\p{L}\p{N}]+/u).map(plainWord).filter((w) => w.length > 2));
+  const said = wordsOf(caption);
+  const named = [...new Set(products)].filter((p) =>
+    [...wordsOf(p)].some((w) => !NOT_TELLING.has(w) && said.has(w) && products.every((o) => o === p || !wordsOf(o).has(w))),
+  );
+  return named.length === 1 ? named[0] : undefined;
+}
+
+// Each check carries every product photo (about 100 MB while it runs): at most 3 at once, or a rush of photos from an ad
+// would run the server out of memory.
+let checking = 0;
+const waitingChecks: (() => void)[] = [];
 export async function checkPhoto(image: string): Promise<{ note?: string; usage: AiUsage }> {
+  if (checking >= 3) await new Promise<void>((go) => waitingChecks.push(go));
+  else checking++;
+  try {
+    return await comparePhoto(image);
+  } finally {
+    // The slot goes straight to the next one waiting.
+    const next = waitingChecks.shift();
+    if (next) next();
+    else checking--;
+  }
+}
+
+async function comparePhoto(image: string): Promise<{ note?: string; usage: AiUsage }> {
   const usage = emptyUsage();
   const photos = listCatalog()
     .map((item) => ({ item, url: fileAsDataUrl(item.file, item.mime) }))
@@ -825,7 +872,9 @@ export async function checkPhoto(image: string): Promise<{ note?: string; usage:
         content: [
           { type: "text", text: "Our current product photos:" },
           ...photos.flatMap(({ item, url }) => [
-            { type: "text" as const, text: `${item.id}: ${[item.product, item.name].filter(Boolean).join(" · ")}` },
+            // With what the team wrote about the model (its collar, buttons, pockets): by shape alone, our own ad's
+            // screenshot of «طقم عربي رسمي» was taken for another navy set and priced 300 instead of 485 (Dec 2026).
+            { type: "text" as const, text: `${item.id}: ${[item.product, item.name, item.description?.replace(/\s+/g, " ").trim().slice(0, 200)].filter(Boolean).join(" · ")}` },
             { type: "image_url" as const, image_url: { url, detail: "low" as const } },
           ]),
           { type: "text", text: "The customer's photo:" },
@@ -837,8 +886,13 @@ export async function checkPhoto(image: string): Promise<{ note?: string; usage:
   });
   addUsage(usage, completion, startedAt);
   try {
-    const a = JSON.parse(completion.choices[0]?.message?.content ?? "{}") as { kind?: string; photo_id?: string; color?: string; reason?: string };
-    const item = photos.find((p) => p.item.id === a.photo_id)?.item;
+    const a = JSON.parse(completion.choices[0]?.message?.content ?? "{}") as { kind?: string; photo_id?: string; color?: string; reason?: string; caption?: string };
+    const seen = photos.find((p) => p.item.id === a.photo_id)?.item;
+    // A screenshot of our ad says which model it is: above the look.
+    const named = a.kind === "not_a_product" ? undefined : productInCaption(a.caption ?? "", photos.flatMap((p) => p.item.product ?? []));
+    if (named) a.kind = "ours";
+    const item = named && seen?.product !== named ? photos.find((p) => p.item.product === named && stockName(p.item.name) === stockName(a.color ?? ""))?.item ?? { product: named, name: "" } : seen;
+    if (named && !item?.name) a.color = "";
     const color = (a.color || item?.name || "").replace(/^اللون\s*[:：]?\s*/, "").trim();
     if (a.kind === "ours") return { note: `[photo check: our current product${item?.product ? ` «${item.product}»` : ""}${color ? `, color ${color}` : ""}]`, usage };
     if (a.kind === "other_model") return { note: `[photo check: NOT one of our current products (${a.reason?.trim() || "a different model"}); we don't sell this model now]`, usage };
@@ -967,7 +1021,17 @@ export function addressGaps(order: { city: string; address: string; phone?: stri
   ];
 }
 
-const SUMMARY = /المنتج\s*:/;
+// With «المنتج:», or without that line but with the customer's details (Dec 2026: a summary of size, name, phone and
+// color was confirmed and the order never saved).
+const SUMMARY = {
+  test: (text: string) => /المنتج\s*:/.test(text) || (/الاسم\s*:/.test(text) && /الرقم\s*:/.test(text) && /(?:اللون|المقاس)\s*:/.test(text) && SUMMARY_ASK.test(text.replace(/[ً-ْ]/g, ""))),
+};
+
+// The reply says the order is booked («إذا تم الحجز…» is about later, not a booking).
+export const saysBooked = (text: string) => /تم\s*(ال)?حجز|تم\s*(ال)?تثبيت|ثبتنالك|انحجز/.test(text) && !/(?:إذا|اذا|لو|لما|بعد\s*ما)\s*(?:تم|انحجز)/.test(text);
+// Already booked: we said so earlier in the chat, or the customer has an open order (an old delivered one is not this one).
+export const bookedBefore = (history: ChatTurn[], background?: string) =>
+  history.some((t) => t.role === "business" && saysBooked(t.text)) || /Has order #\d+ \(status: (?:new|confirmed)/.test(background ?? "");
 
 // The order summary was sent (by the AI or the team) and the customer wrote after it.
 export function summaryAnswered(history: ChatTurn[]): boolean {
