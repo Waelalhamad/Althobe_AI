@@ -591,6 +591,7 @@ function OrderCard({ o, darb, redirect, marked }: { o: Order; darb: boolean; red
         <OrderForm
           orderId={o.id}
           initial={{ name: o.name, phone: o.phone, city: o.city, address: o.address, items: o.items, total: o.total, notes: o.notes, payment: o.payment }}
+          onDarbPlace={() => setShipping(true)}
           onClose={() => setEditing(false)}
         />
       )}

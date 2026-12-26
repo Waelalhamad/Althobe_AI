@@ -433,6 +433,9 @@ export type Money = {
 };
 
 // What the team fills in the order form (and what the AI drafts from a chat).
+// What the edit did to the shipment at Darb (message: shown to the team; empty when there's nothing to say).
+export type DarbEdit = { state: "none" | "internal" | "updated" | "place" | "taken" | "failed"; changed: string[]; message: string };
+
 export type OrderInput = Pick<Order, "name" | "phone" | "city" | "address" | "items" | "total" | "notes" | "payment">;
 
 export type CatalogItem = {
@@ -757,7 +760,7 @@ export const api = {
   money: (from?: number, to?: number) => request<Money>(`/money?${new URLSearchParams({ ...(from && { from: String(from) }), ...(to && { to: String(to) }) })}`),
   createOrder: (order: OrderInput & { customer?: string; status: OrderStatus; message?: string; force?: boolean; exchangeOf?: number; exchangeBack?: OrderItem[] }) =>
     post<{ id: number; messageError?: string }>("/orders", order),
-  updateOrder: (id: number, order: OrderInput) => request(`/orders/${id}`, { method: "PUT", body: JSON.stringify(order) }),
+  updateOrder: (id: number, order: OrderInput) => request<{ ok: true; darb?: DarbEdit }>(`/orders/${id}`, { method: "PUT", body: JSON.stringify(order) }),
   ordersExportUrl: (q: { from?: string; to?: string; status?: OrderStatus }) =>
     `${BASE}/orders/export?${new URLSearchParams(Object.entries(q).filter((e): e is [string, string] => Boolean(e[1])))}`,
   sendOrdersSheet: () => post<{ orders: number }>("/orders/export/telegram"),

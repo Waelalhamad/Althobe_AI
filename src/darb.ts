@@ -285,6 +285,95 @@ export async function updateDarbShipment(orderId: number, input: ShipmentInput) 
   return { ok: true };
 }
 
+// What an edit of an order already sent did at Darb (the orders page says it):
+// - none: not sent to Darb, or nothing Darb has was changed; internal: only the order's notes changed (the team's own);
+// - updated: Darb has the change now; place: the city (or its area) changed, the team picks it in the shipment form;
+// - taken: the courier has the parcel, or it's further on; failed: Darb refused or didn't answer.
+export type DarbEdit = { state: "none" | "internal" | "updated" | "place" | "taken" | "failed"; changed: string[]; message: string };
+
+type LiveShipment = {
+  status: string;
+  notes?: string;
+  paymentBy?: string;
+  tags?: string[];
+  products?: { title: string; quantity: number; amount: number }[];
+};
+const liveShipment = async (darbId: string) =>
+  (await darb<{ results?: LiveShipment[] }>("GET", `/api/local/shipments/${encodeURIComponent(darbId)}`)).results?.[0];
+
+// «تعديل» on the orders page changed only our copy: the courier's label kept the old color, size or price (Dec 2026).
+// Only what the team changed goes: the note and the place as they were fixed at Darb stay. Before pickup only: after
+// it the parcel is already closed.
+export async function syncEditToDarb(before: OrderRow): Promise<DarbEdit> {
+  const after = loadOrder(before.id);
+  if (!after?.darb_id || !config.darb.enabled) return { state: "none", changed: [], message: "" };
+  const same = (a: unknown, b: unknown) => String(a ?? "").trim() === String(b ?? "").trim();
+  const lines = (o: OrderRow) => (JSON.parse(o.items) as OrderItem[]).map((i) => `${productTitle(i)}|${i.quantity}`).join(";");
+  const items = lines(before) !== lines(after);
+  const total = amount(before.total) !== amount(after.total);
+  const payment = !same(before.payment, after.payment);
+  const phone = intlPhone(before.phone) !== intlPhone(after.phone);
+  const name = !same(before.name, after.name);
+  const address = !same(before.address, after.address);
+  const city = !same(before.city, after.city);
+  const changed = [items && "القطع", total && "المبلغ", payment && "طريقة الدفع", name && "الاسم", phone && "الرقم", address && "العنوان", city && "المدينة"].filter((x): x is string => Boolean(x));
+  if (!changed.length)
+    return same(before.notes, after.notes)
+      ? { state: "none", changed, message: "" }
+      : { state: "internal", changed, message: "الملاحظات انحفظت عنا بس: هي إلكن، وما بتروح لدرب. إذا بدكن المندوب يشوفها اكتبوها بـ«عدّل شحنة درب السبيل»." };
+  const what = changed.join("، ");
+  try {
+    const live = await liveShipment(after.darb_id);
+    if (!live) return { state: "failed", changed, message: `انحفظ عنا (${what})، بس الشحنة مش موجودة عند درب.` };
+    // "booked": the collector has the bag, so its pieces can't change any more; the rest still can.
+    if ((live.status !== "pending" && live.status !== "booked") || (live.status === "booked" && items))
+      return { state: "taken", changed, message: `انحفظ عنا (${what})، بس المندوب أخد الشحنة وما عاد فينا نعدّلها من هون. اتصلوا بدرب.` };
+
+    const body: Record<string, unknown> = {};
+    const pay = after.payment || (live.paymentBy === "sender" ? "transfer" : "cash");
+    const wasCollected = (live.products ?? []).reduce((n, p) => n + p.amount * p.quantity, 0);
+    const price = amount(after.total);
+    if ((total || payment) && !(price && price > 0)) return { state: "failed", changed, message: "انحفظ عنا، بس المبلغ مش واضح فما تعدّل عند درب. اكتبوه رقم (مثلاً 485 دينار) واحفظوا." };
+    if (items || total || payment) {
+      const due = total || payment ? charge({ city: "", area: "", notes: "", total: price!, payment: pay }) : { paymentBy: live.paymentBy ?? "sales", collect: wasCollected };
+      body.products = products(JSON.parse(after.items) as OrderItem[], due.collect);
+      body.paymentBy = due.paymentBy;
+    }
+    let note = live.notes ?? "";
+    if (payment || (total && pay === "transfer")) {
+      const line = courierNote({ city: "", area: "", notes: "", total: price!, payment: pay });
+      note = /^الدفع:.*$/m.test(note) ? note.replace(/^الدفع:.*$/m, line) : [line, note].filter(Boolean).join("\n");
+    }
+    if (address) {
+      const old = before.address.trim();
+      note = old && note.includes(old) ? note.replace(old, after.address.trim()) : [note.trim(), `العنوان: ${after.address.trim()}`].filter(Boolean).join("\n");
+    }
+    if (note !== (live.notes ?? "")) body.notes = note.slice(0, 1000);
+    if (phone || name) {
+      const number = intlPhone(after.phone) ?? intlPhone(after.customer);
+      if (!number) return { state: "failed", changed, message: "انحفظ عنا، بس رقم الزبون مش صحيح فما تعدّل عند درب." };
+      if (phone) body.contacts = [await contactId(number, after.name)];
+      if (name) body.tags = [after.name.trim(), ...(live.tags ?? []).filter((t) => t.trim() !== before.name.trim() && t.trim() !== after.name.trim())].filter(Boolean);
+    }
+    if (Object.keys(body).length) {
+      await darb("PATCH", `/api/local/shipments/${encodeURIComponent(after.darb_id)}`, body);
+      // Read back what the courier's label says now, not just that the request went through.
+      const now = await liveShipment(after.darb_id);
+      const titles = (ps: { title: string; quantity: number }[] = []) => ps.map((p) => `${p.title.trim()}|${p.quantity}`).sort().join(";");
+      if (body.products && titles(now?.products) !== titles(body.products as { title: string; quantity: number }[]))
+        return { state: "failed", changed, message: `انحفظ عنا (${what})، بس درب ما غيّر القطع. شيكوا الشحنة ${after.darb_ref} بتطبيق درب.` };
+    }
+    log("darb", `order #${after.id}: edit sent to shipment ${after.darb_ref} (${Object.keys(body).join(", ") || "nothing to send"})`);
+    // The area decides the branch: never guessed on its own.
+    if (city) return { state: "place", changed, message: "غيّرتو المدينة: اختاروا المدينة والمنطقة عند درب بالشاشة اللي رح تفتح، واحفظوا." };
+    return { state: "updated", changed, message: `انحفظ، وتعدّل عند درب كمان: ${what} ✅` };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log("darb", `order #${after.id}: edit NOT sent to shipment ${after.darb_ref}: ${message}`);
+    return { state: "failed", changed, message: `انحفظ عنا (${what})، بس ما تعدّل عند درب: ${message}. جرّبوا «عدّل شحنة درب السبيل».` };
+  }
+}
+
 // A new map location for a shipment: only while the courier hasn't picked it up, and only the courier's note (the
 // link replaced, or added). Once it's on its way Darb's courier goes by what he has: the team calls Darb instead.
 const MAP_IN_NOTE = /https?:\/\/(?:www\.)?(?:maps\.google\.[a-z.]+|google\.[a-z.]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps)\S*/i;

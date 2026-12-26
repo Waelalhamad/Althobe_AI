@@ -19,9 +19,10 @@ import {
   reportPackIssue,
   setExchange,
   submitReceipt,
+  unmarkIfPacked,
   unmarkPacked,
 } from "../warehouse.js";
-import { sendToDarb, shipmentPreview, shipmentQuote, updateDarbShipment, type ShipmentInput } from "../darb.js";
+import { loadOrder, sendToDarb, shipmentPreview, shipmentQuote, syncEditToDarb, updateDarbShipment, type ShipmentInput } from "../darb.js";
 import { darbMatches, darbMoney, linkDarb, PhoneMismatch, ShipmentGone, syncDarb, trackOrder, unlinkDarb, unlinkedShipments } from "../darbTrack.js";
 import { leadsWorkbook, ordersWorkbook, sendDailySheet, sheetName, type SheetRange } from "../ordersSheet.js";
 import { approveLesson, ignoreLesson, lessonsView } from "../learning.js";
@@ -513,18 +514,23 @@ dashboardApi.post("/orders", async (req, res) => {
   res.json({ id });
 });
 
-dashboardApi.put("/orders/:id", (req, res) => {
+dashboardApi.put("/orders/:id", async (req, res) => {
   const fields = orderFields(req.body);
   if (typeof fields === "string") {
     res.status(400).json({ error: fields });
     return;
   }
-  if (!updateOrder(Number(req.params.id), fields)) {
+  const before = loadOrder(Number(req.params.id));
+  if (!before || !updateOrder(before.id, fields)) {
     res.status(404).json({ error: "Unknown order" });
     return;
   }
-  log("dashboard", `order #${req.params.id} edited`);
-  res.json({ ok: true });
+  log("dashboard", `order #${before.id} edited`);
+  // Packed with the old pieces: back on the employee's packing list, to swap them.
+  const after = loadOrder(before.id);
+  if (after && after.items !== before.items && unmarkIfPacked(before.id)) log("dashboard", `order #${before.id}: pieces changed after packing, to pack again`);
+  // Sent to Darb already: the shipment follows (or the page says why it couldn't).
+  res.json({ ok: true, darb: await syncEditToDarb(before) });
 });
 
 // The AI reads the chat and fills the order form; the team checks it and saves.

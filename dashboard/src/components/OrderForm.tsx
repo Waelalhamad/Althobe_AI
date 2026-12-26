@@ -54,6 +54,7 @@ export function OrderForm({
   customer,
   note,
   exchangeFrom,
+  onDarbPlace,
   onClose,
 }: {
   initial: OrderInput;
@@ -62,6 +63,8 @@ export function OrderForm({
   note?: string;
   // An exchange: the new order swaps pieces of this earlier one; the team ticks the pieces coming back.
   exchangeFrom?: { id: number; items: OrderItem[] };
+  // The city of an order already at Darb changed: the shipment form opens to pick its city and area.
+  onDarbPlace?: () => void;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -110,6 +113,10 @@ export function OrderForm({
     },
     onSuccess: (result) => {
       void queryClient.invalidateQueries({ queryKey: ["orders"] });
+      const edit = result && typeof result === "object" && "darb" in result ? result.darb : undefined;
+      if (orderId) void queryClient.invalidateQueries({ queryKey: ["darb-preview", orderId] });
+      if (edit?.message) window.alert(edit.message);
+      if (edit?.state === "place") onDarbPlace?.();
       const error = result && typeof result === "object" && "messageError" in result ? (result.messageError as string | undefined) : undefined;
       if (error) setMessageError(error);
       else onClose();

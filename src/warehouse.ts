@@ -123,6 +123,11 @@ export function unmarkPacked(id: number): boolean {
   return db.prepare("UPDATE orders SET packed_at = NULL, packed_by = '' WHERE id = ?").run(id).changes > 0;
 }
 
+// Its pieces changed after he packed it: it's to pack again. True when it had been packed.
+export function unmarkIfPacked(id: number): boolean {
+  return db.prepare("UPDATE orders SET packed_at = NULL, packed_by = '', pack_issue = 'تغيّرت القطع بعد ما تجهّز: افتح الكيس وبدّلها' WHERE id = ? AND packed_at IS NOT NULL").run(id).changes > 0;
+}
+
 // Something is wrong with an order he is packing (a piece missing, another size on the shelf…): the team is told.
 export function reportPackIssue(id: number, text: string): true | string {
   const issue = text.trim().slice(0, 300);
