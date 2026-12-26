@@ -4,7 +4,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { config } from "../config.js";
-import { addressGaps, checkPhoto, decideReply, goesOn, MAP_LINK, type ChatTurn, type CollectedOrder } from "../agent.js";
+import { addressGaps, checkPhoto, decideReply, freeDelivery, goesOn, MAP_LINK, type ChatTurn, type CollectedOrder } from "../agent.js";
 import { listCatalog, photoLabel, publicPhotoUrl } from "../catalog.js";
 import { downloadWhatsAppMedia, fileAsDataUrl, saveFile, transcribe } from "../media.js";
 import {
@@ -1155,7 +1155,7 @@ export function orderConfirmation(o: CollectedOrder, sir = "استاذ"): string
     o.phone.trim() && `الرقم: ${o.phone.trim()}`,
     ...o.items.map((i) => `${i.quantity || 1} × ${[i.product || "الطقم العربي 3 قطع", i.color, i.size && `مقاس ${i.size}`].filter(Boolean).join(" ")}`),
     place && `التوصيل: ${place}`,
-    o.total.trim() && `الإجمالي: ${o.total.trim()}`,
+    o.total.trim() && `الإجمالي: ${freeDelivery(o.total.trim())}${/توصيل/.test(o.total) ? "" : "، والتوصيل مجاني"}`,
     `الدفع: ${PAYMENT_LABEL[o.payment ?? "cash"]}`,
   ]
     .filter(Boolean)

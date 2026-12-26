@@ -8,7 +8,7 @@ const inputClass = "w-full rounded-xl border border-line bg-card-2 px-3 py-2 tex
 
 // The confirmation the customer gets when the team records the order (they can edit it in the form), in the
 // team's own format: name and number, then the order, the address, the total and the payment.
-function confirmation(o: OrderInput): string {
+function confirmation(o: OrderInput, exchange = false): string {
   const items = o.items
     .filter((i) => i.color || i.size || i.product)
     .map((i) => `${i.quantity} × ${[i.product || "الطقم العربي 3 قطع", i.color, i.size && `مقاس ${i.size}`].filter(Boolean).join(" ")}`);
@@ -22,7 +22,8 @@ function confirmation(o: OrderInput): string {
     o.phone.trim() && `الرقم: ${o.phone.trim()}`,
     ...items,
     place && `التوصيل: ${place}`,
-    o.total.trim() && `الإجمالي: ${o.total.trim()}`,
+    // Not on an exchange: there the amount may be the delivery itself.
+    o.total.trim() && `الإجمالي: ${o.total.trim()}${exchange || /توصيل/.test(o.total) ? "" : "، والتوصيل مجاني"}`,
     o.payment && `الدفع: ${PAYMENT_LABEL[o.payment]}`,
   ]
     .filter(Boolean)
@@ -97,7 +98,7 @@ export function OrderForm({
         ...o,
         customer,
         status,
-        message: notify ? (message ?? confirmation(o)) : undefined,
+        message: notify ? (message ?? confirmation(o, Boolean(exchangeFrom))) : undefined,
         ...(exchangeFrom && { exchangeOf: exchangeFrom.id, exchangeBack: back }),
       };
       try {
@@ -267,7 +268,7 @@ export function OrderForm({
             </label>
             {notify && (
               <textarea
-                value={message ?? confirmation(o)}
+                value={message ?? confirmation(o, Boolean(exchangeFrom))}
                 onChange={(e) => setMessage(e.target.value)}
                 rows={6}
                 className={inputClass}

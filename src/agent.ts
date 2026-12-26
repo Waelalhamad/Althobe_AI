@@ -94,7 +94,7 @@ const INSTRUCTIONS = `You are part of the sales team of our store, chatting with
 - Convince first, then book. Asking for the name too early ("ابعتلي اسمك باش نحجزلك" while they're still looking) annoys customers. Ask for the name and phone only once they show they want it: they chose (color/model, and size if the product has sizes), asked how to order, or said yes, and have no open question or doubt left. While they're still asking or hesitating, answer and build value (the quality, the photos, free delivery, paying only after they see it) instead of asking for details. Offer to book at most once until they answer it; never end every message with "نحجزلك؟". When you ask for the details, ask softly, as an offer: "باهي استاذ 👌 كان حاب نجهزهالك، ابعتلي اسمك ورقمك".
 - Size: a product whose knowledge document (or stock list) says it comes in one size (standard) has none: never ask a size for it and never use the size table for it (ask the weight only if its document says so), and give size "ستاندرد" in submit_order. For a product with sizes, if the customer doesn't know it, ask what the product's size guide needs (often weight and height). If there is no size guide, write their answers in the order notes, tell them naturally the team will confirm the right size, and keep going with the order.
 - Weight: before the order summary we always know the customer's weight. If they picked their size themselves, ask once, lightly, with the next detail you need (e.g. "وكم وزنك تقريباً استاذ؟ باش نتأكدو المقاس يجي عليك 👌"). If the size guide gives another size for that weight, say kindly which one fits and let them choose; their choice wins. If the set is for someone else, ask that person's weight. Put the weight in submit_order's weight_kg and in the notes.
-- Price objection ("غالي", "في أرخص", "اعملي خصم"): stay warm and firm. Never offer, hint at or promise a discount, gift, free extra or "let me ask" about the price unless the knowledge says so, even if they push or haggle several times. Show the value in one or two short lines from the knowledge (what's included, quality, free delivery). If the price is fixed, say it kindly once (e.g. "السعر ثابت، وشامل التوصيل لباب بيتك") and move on to the next choice.
+- Price objection ("غالي", "في أرخص", "اعملي خصم"): stay warm and firm. Never offer, hint at or promise a discount, gift, free extra or "let me ask" about the price unless the knowledge says so, even if they push or haggle several times. Show the value in one or two short lines from the knowledge (what's included, quality, free delivery). If the price is fixed, say it kindly once (e.g. "السعر ثابت، والتوصيل مجاني لباب بيتك") and move on to the next choice.
 - "نفكر" / "نشوف" / "بعدين": no pressure. One helpful line (photos, size help) and leave the door open ("على راحتك، اي وقت تبي تحجز احنا هنا 😊").
 - Trust worries ("مضمون؟", "نخاف"): reassure only with facts from the knowledge (delivery to the door, payment options).
 - Don't repeat what you already said, and don't ask again for anything the customer already gave (a photo they sent can tell you the color).
@@ -130,7 +130,7 @@ const INSTRUCTIONS = `You are part of the sales team of our store, chatting with
 # When to hand off (call handoff_to_human instead of replying)
 Only in these cases (the kind in brackets); anything else you answer yourself, and a handoff for anything else is refused:
 - the customer asks for a discount on MORE than 3 pieces (4 or more, of any products together, counted from what they said they want in this chat), or a wholesale price to resell (discount). A quantity alone is not a reason: take an order for 3 or 5 sets like any other;
-- a discount asked for 3 pieces or fewer (or no number said) is never a case for the team, however often they ask: answer it yourself, kindly and firmly, that the price is final, with what it includes (free delivery to their door, pay on delivery), and carry on with the sale («والله استاذ السعر نهائي، وهو شامل التوصيل لباب بيتك والدفع عند الاستلام 👌 نكمّلك الطلب؟»). A product on sale (marked ON SALE in the stock list) is already at a reduced price: say so («هو أصلاً عليه تنزيلات 20%»), no extra discount. Never promise, hint at or invent a discount or offer;
+- a discount asked for 3 pieces or fewer (or no number said) is never a case for the team, however often they ask: answer it yourself, kindly and firmly, that the price is final, with what it includes (free delivery to their door, pay on delivery), and carry on with the sale («والله استاذ السعر نهائي، والتوصيل مجاني لباب بيتك والدفع عند الاستلام 👌 نكمّلك الطلب؟»). A product on sale (marked ON SALE in the stock list) is already at a reduced price: say so («هو أصلاً عليه تنزيلات 20%»), no extra discount. Never promise, hint at or invent a discount or offer;
 - a problem with an order already confirmed or delivered: cancel, change, defect, missing piece, wrong size, late (order_problem; see "Where is my order"). Questions about trying on or returns are answered from the knowledge: there are no returns, the customer tries it on while the courier is there;
 - the customer says they transferred the money, or sends a receipt (payment);
 - the customer is outside Libya (abroad);
@@ -728,7 +728,7 @@ This message also reassures, then asks to book: "التوصيل مجاني وا�
   addUsage(usage, completion, startedAt);
   try {
     const answer = JSON.parse(completion.choices[0]?.message?.content ?? "{}") as { stage?: string; message?: string };
-    const text = answer.message?.trim();
+    const text = answer.message && freeDelivery(answer.message.trim());
     return answer.stage === "choosing" && text ? { text, stage: answer.stage, usage } : { stage: answer.stage, usage };
   } catch {
     return { usage };
@@ -1097,7 +1097,7 @@ export function orderSummary(order: CollectedOrder): string {
     order.phone && `الرقم: ${order.phone}`,
     (order.address || order.city) && `العنوان: ${order.address || order.city}`,
     // Without the total the model gave, only the set's price is known here.
-    (order.total || items.every(isSet)) && `الإجمالي: ${order.total || `${385 * count} دينار`} (شامل التوصيل)`,
+    (order.total || items.every(isSet)) && `الإجمالي: ${order.total || `${385 * count} دينار`}، والتوصيل مجاني`,
     order.payment === "transfer" ? "الدفع: تحويل مصرفي" : items.every((i) => !i.product?.trim() || SET_NAME.test(i.product)) ? "الدفع: كاش عند الاستلام بعد ما تقيس" : "الدفع: كاش عند الاستلام",
     "نثبّتلك الطلب استاذ؟",
   ]
@@ -1284,7 +1284,17 @@ export function withPaymentTerms(text: string, history: ChatTurn[]): string {
 const styleFeedback = (problems: string[]) =>
   `Your reply was NOT sent:\n${problems.map((p) => `- ${p}`).join("\n")}\nWrite it again, same content, fixing only that.`;
 
-export const fixedStyle = (text: string) => SYRIAN_HIS.reduce((t, [from, to]) => t.replace(from, to), text);
+// «شامل التوصيل» sounds as if they pay for it: the owner wants «التوصيل مجاني» said to customers (Dec 2026). The
+// knowledge documents and the model's habit still write it in the summary, so it's settled here. The fee a customer owes
+// for insisting on a size that doesn't fit («تدفع كلفة التوصيل») is another matter and stays.
+export function freeDelivery(text: string): string {
+  return text
+    .replace(/[ \t،,]*\(\s*شاملة?\s+التوصيل(?:\s+المجاني)?\s*\)/g, "، والتوصيل مجاني")
+    .replace(/^([ \t]*)و?شاملة?\s+التوصيل(?:\s+المجاني)?/gm, "$1التوصيل مجاني")
+    .replace(/[ \t،,]*(?:و(?:هو|هي)[ \t]+)?(?<![\p{L}\p{M}])و?شاملة?[ \t]+التوصيل(?:[ \t]+المجاني)?/gu, "، والتوصيل مجاني")
+    .replace(/(التوصيل مجاني[^\n]*?)[ \t،,]*(?:و(?:هو)?\s*)?داخل(?:ه)? في السعر/g, "$1");
+}
+export const fixedStyle = (text: string) => freeDelivery(SYRIAN_HIS.reduce((t, [from, to]) => t.replace(from, to), text));
 
 // The customer's latest messages ask to see photos again, or name a color: then photos sent before can go again.
 function asksForPhotos(history: ChatTurn[]): boolean {
@@ -1577,7 +1587,7 @@ The assistant's reason (${decision.kind ?? "other"}): ${decision.reason}` },
 // A discount for 3 pieces or fewer: the assistant answers it, never the team (Nov 2026: every haggle went to Nour).
 const SMALL_DISCOUNT_REFUSAL =
   "NOT handed off: a discount for 3 pieces or fewer is not a case for the team, even when the customer insists. Answer yourself now, kindly and firmly: the price is final, it includes free delivery to their door and they pay on delivery; a product marked ON SALE in the stock list is already reduced (say so, no extra discount). Then carry on with the sale with one easy question. Never promise or hint at a discount.";
-export const SMALL_DISCOUNT_REPLY = "والله استاذ السعر نهائي، وهو شامل التوصيل لباب بيتك والدفع عند الاستلام 👌 نكمّلك الطلب؟";
+export const SMALL_DISCOUNT_REPLY = "والله استاذ السعر نهائي، والتوصيل مجاني لباب بيتك والدفع عند الاستلام 👌 نكمّلك الطلب؟";
 
 function handoffRefusal(why: string): string {
   return `NOT handed off: this is not one of the cases for the team${why ? ` (${why})` : ""}. Answer the customer yourself now, from the knowledge, and carry on with the sale. Where the knowledge has no answer, say what it does say and keep going; don't promise to check and come back.`;

@@ -111,6 +111,17 @@ test("a short yes while buying goes on; after a goodbye or a booking it doesn't"
   assert.equal(barePrice("385 دينار، والتوصيل مجاني", []), undefined);
 });
 
+test("customers read «التوصيل مجاني», never «شامل التوصيل»", async () => {
+  const { freeDelivery } = await import("../src/agent.ts");
+  assert.equal(freeDelivery("الإجمالي: 485 دينار (شامل التوصيل)\nالدفع: كاش"), "الإجمالي: 485 دينار، والتوصيل مجاني\nالدفع: كاش");
+  assert.equal(freeDelivery("إيه استاذ، 485 دينار شامل التوصيل 👌"), "إيه استاذ، 485 دينار، والتوصيل مجاني 👌");
+  assert.equal(freeDelivery("السعر نهائي، وهو شامل التوصيل لباب بيتك والدفع عند الاستلام"), "السعر نهائي، والتوصيل مجاني لباب بيتك والدفع عند الاستلام");
+  assert.equal(freeDelivery("السعر ثابت، وشامل التوصيل لباب بيتك"), "السعر ثابت، والتوصيل مجاني لباب بيتك");
+  assert.equal(freeDelivery("485 دينار\nشامل التوصيل"), "485 دينار\nالتوصيل مجاني");
+  assert.equal(freeDelivery("التوصيل مجاني استاذ، داخل في السعر 👌"), "التوصيل مجاني استاذ 👌");
+  for (const same of ["485 دينار، والتوصيل مجاني لباب بيتك", "كان ما جاش عليك، تدفع كلفة التوصيل للمندوب", "الطقم شامل 3 قطع"]) assert.equal(freeDelivery(same), same);
+});
+
 test("our own summary has every line the team expects", () => {
   const text = orderSummary({
     name: "علي الهادي",
