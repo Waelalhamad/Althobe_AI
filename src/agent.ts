@@ -583,6 +583,16 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       );
       continue;
     }
+    // They said yes to the summary («اوكي») and the reply asks them to confirm again: he had wanted two sets, 970 دينار,
+    // didn't answer the second time, and the order was never saved (Dec 2026).
+    if (decision.action === "reply" && !summaryYesRefused && round < 4 && confirmedSummary(history) && !bookedBefore(history, context.background) && asksAgain(decision.text)) {
+      summaryYesRefused = true;
+      input.push(...outputItems(response, toolResults), {
+        role: "developer",
+        content: "NOT sent: they already confirmed the order summary (their short yes answers our «نثبّتلك الطلب؟»). Don't ask again: call submit_order now with the summary's details.",
+      });
+      continue;
+    }
     // Refused for a missing summary and the model still didn't write one: our own summary goes instead.
     if (decision.action === "reply" && noSummary && !SUMMARY.test(decision.text)) {
       return { action: "reply", text: orderSummary(noSummary), photos, usage };
@@ -650,7 +660,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       if (silenceRefused || !(goOn || answersUs(history))) return { ...decision, usage };
       silenceRefused = true;
       const refusal = goOn
-        ? "Not no_reply_needed: their short yes means go on, and nothing is booked yet. Take the next missing step now in one short message: if you offered to show something, show it (send_product_photos) with its name and price; else the color, their weight, or the name and phone, whichever comes next."
+        ? "Not no_reply_needed: their short yes means go on, and nothing is booked yet. Take the next missing step now in one short message: if you offered to show something, show it (send_product_photos) with its name and price; else the color, their weight, or the name and phone, whichever comes next. If we sent the bank details and the order isn't confirmed yet, send the full summary again with «الدفع: تحويل مصرفي» and ask «نثبّتلك الطلب استاذ؟»."
         : "Not no_reply_needed: we asked the customer something and they answered it (or they sent details, like a number). Answer what they sent and carry on (the next detail the order needs, or the summary).";
       input.push(...outputItems(response, [], refusal));
       continue;
@@ -1313,6 +1323,8 @@ export function confirmedSummary(history: ChatTurn[]): boolean {
   const theirs = history.slice(lastOurs + 1).filter((t) => t.role === "customer");
   return theirs.length > 0 && theirs.every((t) => YES_WORDS.test(t.text.trim().replace(/\s+/g, " ")));
 }
+// Asking to confirm once more, without a changed summary.
+export const asksAgain = (text: string) => !SUMMARY.test(text) && (SUMMARY_ASK.test(text.replace(/[ً-ْ]/g, "")) || /(?:نثب?ت|نأكد|نؤكد)(?:ه|ها|لك|هولك|هالك)?\s*(?:استاذة?)?\s*[؟?]/.test(text.replace(/[ً-ْ]/g, "")));
 const SUMMARY_YES_REFUSAL =
   "Not a handoff: the customer just confirmed the order summary (their short yes answers our «نثبتلك الطلب؟»). With a bank transfer it does NOT mean they already paid. Call submit_order now with the summary's details, then reply that the order is booked and, for a transfer, to send the receipt photo once they transfer.";
 
@@ -1321,7 +1333,7 @@ const SUMMARY_YES_REFUSAL =
 // ordered; the assistant often stayed silent on it.
 const GO_ON = /^(?:تمام|تمامم*|باهي|باهى|ماشي|ماشى|اوك|اوكي|ok|okay|حاضر|طيب|زين|توكل على الله|على بركة الله)[\s.!،👌👍🙏✅]*$/iu;
 const FAREWELL = /على راحتك|وقت ما (?:تحب|تبي|تجهز|تجهزوا)|بسلامة|العفو|حاضرين|فيك بارك|تم\s*(?:ال)?حجز|نرجعلك|يتواصل/;
-const SELLING = /دينار|التوصيل|الدفع|كاش|مقاس|الألوان|اللون|متوفر|طقم|فروة|نوريك/;
+const SELLING = /رقم الحساب|بعد التحويل|دينار|التوصيل|الدفع|كاش|مقاس|الألوان|اللون|متوفر|طقم|فروة|نوريك/;
 export function goesOn(theirs: string, ourLast: string): boolean {
   return GO_ON.test(theirs.replace(/^\[answering our message «[\s\S]*?»\]\s*/, "").trim()) && SELLING.test(ourLast) && !FAREWELL.test(ourLast);
 }

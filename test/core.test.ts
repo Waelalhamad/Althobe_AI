@@ -122,6 +122,18 @@ test("customers read «التوصيل مجاني», never «شامل التوص�
   for (const same of ["485 دينار، والتوصيل مجاني لباب بيتك", "كان ما جاش عليك، تدفع كلفة التوصيل للمندوب", "الطقم شامل 3 قطع"]) assert.equal(freeDelivery(same), same);
 });
 
+test("«اوكي» to the summary saves the order; it isn't asked again", async () => {
+  const { asksAgain, confirmedSummary, goesOn } = await import("../src/agent.ts");
+  const summary = { role: "business" as const, text: "المنتج: طقم عربي رسمي\nالعدد: 2\nالإجمالي: 970 دينار، والتوصيل مجاني\nنثبّتلك الطلب استاذ؟" };
+  assert.ok(confirmedSummary([summary, { role: "customer", text: "اوكي" }]));
+  assert.ok(!confirmedSummary([summary, { role: "customer", text: "خلي المقاس 58" }]));
+  assert.ok(asksAgain("نثبّت استاذ؟"));
+  assert.ok(asksAgain("باهي، نثبّتلك الطلب استاذ؟"));
+  assert.ok(!asksAgain(summary.text)); // a changed summary asks again, rightly
+  assert.ok(!asksAgain("شن اللون اللي عجبك؟"));
+  assert.ok(goesOn("تمام", "مصرف الصحارى\nرقم الحساب: LY91\nبعد التحويل ابعتلنا صورة الإيصال استاذ 🙏"));
+});
+
 test("our own summary has every line the team expects", () => {
   const text = orderSummary({
     name: "علي الهادي",
