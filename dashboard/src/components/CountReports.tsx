@@ -21,7 +21,7 @@ export function CountReports() {
   if (q.error) return <ErrorNote error={q.error} />;
   if (!q.data) return null;
   if (!q.data.length)
-    return <Empty icon={ClipboardCheck} text="لسا ما بعت جرد. بيلاقي «الجرد» بتلفونو: كل منتجاتنا بصورها، بيكتب العدد بس وبيبعت." />;
+    return <Empty icon={ClipboardCheck} text="لسا ما بعت جرد. بيلاقي «الجرد» بتلفونو: بيختار الموديل، بيكتب الأعداد وبيبعتو." />;
   return (
     <div className="flex flex-col gap-6">
       {q.data.map((c, i) => (
@@ -50,12 +50,14 @@ function Report({ count: c, open: openFirst }: { count: StockCountReport; open: 
   const products = [...new Set(shown.map((x) => x.product))];
   const moved = c.status === "pending" && c.cells.some((x) => x.now !== null && x.now !== x.system);
   const s = STATUS[c.status];
+  // Sent for one model alone, or the whole warehouse.
+  const models = [...new Set(c.cells.map((x) => x.product))];
 
   return (
     <Card className="flex flex-col gap-4">
       <button type="button" onClick={() => setOpen(!open)} className="flex flex-wrap items-center gap-2 text-start">
         <ClipboardCheck size={18} className="text-primary" />
-        <b>جرد</b>
+        <b>{models.length === 1 ? `جرد ${models[0]}` : "جرد كل المستودع"}</b>
         <span className="ltr num text-sm text-muted">{time(c.at)}</span>
         <Badge tone={s.tone}>{s.label}</Badge>
         <span className="num ms-auto text-sm text-muted">
@@ -146,7 +148,7 @@ function Report({ count: c, open: openFirst }: { count: StockCountReport; open: 
               {c.notes.map((n, i) => (
                 <div key={i} className="flex flex-col gap-1.5 rounded-xl bg-card-2 p-3 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
-                    <b>{n.color ? `${n.product} · ${n.color}` : "ملاحظة عامة"}</b>
+                    <b>{n.color ? `${n.product} · ${n.color}` : n.product || "ملاحظة عامة"}</b>
                     {n.late && (
                       <Badge tone="info">
                         انضافت بعد الإرسال · <span className="ltr num">{time(n.at)}</span>

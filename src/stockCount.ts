@@ -108,8 +108,11 @@ const parse = (r: Raw): StockCount => ({
   reason: r.reason,
 });
 
+// The latest counts, and every one still waiting for the team however old (he sends one per model).
 export function listCounts(limit = 20): StockCount[] {
-  return (db.prepare("SELECT * FROM stock_counts ORDER BY id DESC LIMIT ?").all(limit) as Raw[]).map(parse);
+  return (
+    db.prepare("SELECT * FROM stock_counts WHERE status = 'pending' OR id IN (SELECT id FROM stock_counts ORDER BY id DESC LIMIT ?) ORDER BY id DESC").all(limit) as Raw[]
+  ).map(parse);
 }
 
 function getCount(id: number): StockCount | undefined {
@@ -124,6 +127,21 @@ export function countStatus() {
   return last
     ? { id: last.id, at: last.at, status: last.status, decidedAt: last.decidedAt, reason: last.reason, notes: last.notes, note: last.note }
     : null;
+}
+
+// Did this count cover the model: sent for it alone, or a whole count with a number for it.
+const covers = (c: StockCount, product: string) =>
+  c.cells.some((x) => x.product === product && x.counted !== null) || (c.cells.length > 0 && c.cells.every((x) => x.product === product));
+
+// For his phone, per model: how its last count ended (waiting, approved, rejected and why). Never the system's numbers.
+export function countStatuses() {
+  const counts = listCounts(200);
+  const out: Record<string, NonNullable<ReturnType<typeof countStatus>>> = {};
+  for (const product of new Set(listStock().map((r) => r.product))) {
+    const c = counts.find((x) => covers(x, product));
+    if (c) out[product] = { id: c.id, at: c.at, status: c.status, decidedAt: c.decidedAt, reason: c.reason, notes: c.notes, note: c.note };
+  }
+  return out;
 }
 
 const text = (v: unknown, max: number) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, max);
@@ -175,13 +193,19 @@ function noteOf(v: unknown, at: number, late = false): CountNote | null | string
   return note.text || note.photos.length ? note : null;
 }
 
-// He sends the count. Every cell must be one of ours; a blank one is "not counted". Returns an error in Arabic, or the id.
+// He sends the count of one model (product), or of the whole warehouse (a page from before models were sent apart).
+// Every cell must be one of ours; a blank one is "not counted". One count per model waits for the team at a time, the
+// other models can still be sent. Returns an error in Arabic, or the id.
 export function submitCount(
-  input: { counts?: unknown; extras?: unknown; notes?: unknown; note?: unknown; photos?: unknown },
+  input: { product?: unknown; counts?: unknown; extras?: unknown; notes?: unknown; note?: unknown; photos?: unknown },
   by: Role,
 ): { id: number } | string {
-  if (db.prepare("SELECT 1 FROM stock_counts WHERE status = 'pending'").get()) return "في جرد مبعوت لسا ما راجعتو الإدارة. استنى ردّها";
-  const stock = listStock();
+  const product = input.product === undefined ? undefined : String(input.product);
+  const pending = listCounts(1).filter((c) => c.status === "pending");
+  if (product === undefined ? pending.length : pending.some((c) => covers(c, product)))
+    return product === undefined ? "في جرد مبعوت لسا ما راجعتو الإدارة. استنى ردّها" : "جرد هالموديل مبعوت ولسا ما راجعتو الإدارة. فيك تعدّ موديل تاني";
+  const stock = listStock().filter((r) => product === undefined || r.product === product);
+  if (!stock.length) return "هالموديل مو بالقائمة. حدّث الصفحة وجرّب مرة تانية";
   const key = (p: string, c: string, s: string) => `${p}|${c}|${s}`;
   const given = new Map<string, number | null>();
   for (const item of (Array.isArray(input.counts) ? input.counts : []) as Record<string, unknown>[]) {
@@ -238,7 +262,7 @@ export function submitCount(
   const photoCount = notes.reduce((n, x) => n + x.photos.length, 0) + extras.reduce((n, x) => n + (x.photos?.length ?? 0), 0);
   notify(
     "staff",
-    `📋 <b>جرد مستودع ليبيا وصل</b>
+    `📋 <b>جرد مستودع ليبيا وصل${product === undefined ? "" : `: ${esc(product)}`}</b>
 انعدّ ${counted} من ${cells.length} خانة · <b>${differ}</b> فيها فرق${extras.length ? ` · ${extras.length} قطعة مش بالقائمة` : ""}${notes.length ? ` · ${notes.length} ملاحظة` : ""}${photoCount ? ` · ${photoCount} صورة` : ""}${notes
       .slice(0, 5)
       .map((n) => (n.text ? `\n📝 ${n.color ? `<b>${esc(`${n.product} ${n.color}`)}:</b> ` : ""}${esc(n.text.slice(0, 200))}` : ""))
@@ -248,9 +272,10 @@ export function submitCount(
   return { id };
 }
 
-// A note he adds to the count he sent, while the team hasn't decided on it yet.
+// A note he adds to a count he sent (id; the last one without it), while the team hasn't decided on it yet.
 export function addCountNote(input: unknown, by: Role): CountNote | string {
-  const c = db.prepare("SELECT * FROM stock_counts WHERE status = 'pending' ORDER BY id DESC LIMIT 1").get() as Raw | undefined;
+  const id = Number((input as { id?: unknown } | undefined)?.id) || null;
+  const c = db.prepare("SELECT * FROM stock_counts WHERE status = 'pending' AND (? IS NULL OR id = ?) ORDER BY id DESC LIMIT 1").get(id, id) as Raw | undefined;
   if (!c) return "ما في جرد ناطر المراجعة. اكتب الملاحظة مع الجرد الجاي";
   const note = noteOf(input, Date.now(), true);
   if (typeof note === "string") return note;

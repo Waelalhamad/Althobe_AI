@@ -56,7 +56,7 @@ import {
   staffStockLog,
   undoCash,
 } from "../staff.js";
-import { addCountNote, approveCount, countPhotoPath, countSheet, countStatus, listCounts, rejectCount, submitCount, uploadCountPhoto } from "../stockCount.js";
+import { addCountNote, approveCount, countPhotoPath, countSheet, countStatus, countStatuses, listCounts, rejectCount, submitCount, uploadCountPhoto } from "../stockCount.js";
 import { aiRepliesEnabled, channelRepliesEnabled, META_CHANNELS, setAiReplies, setChannelReplies, setTestNumbers, testNumbers } from "../settings.js";
 import {
   channelOf,
@@ -1579,7 +1579,7 @@ dashboardApi.post("/stock/receipts/:id/reject", (req, res) => {
 // --- The Libya warehouse count (src/stockCount.ts) ------------------------------------------------------------
 // His side (under /staff): the list to count, with no numbers, and sending it.
 dashboardApi.get("/staff/count", (_req, res) => {
-  res.json({ sheet: countSheet(), last: countStatus() });
+  res.json({ sheet: countSheet(), last: countStatus(), models: countStatuses() });
 });
 
 dashboardApi.post("/staff/count", (req, res) => {
@@ -1629,7 +1629,7 @@ dashboardApi.get("/stock-counts", (req, res) => {
   const held = onShelfHeld();
   const current = new Map(listStock().map((r) => [`${r.product}|${r.color}|${r.size}`, r.quantity + (held.get(`${r.product}|${r.color}|${r.size}`) ?? 0)]));
   res.json(
-    listCounts(intParam(req.query.limit, 10, 100)).map((c) => ({
+    listCounts(intParam(req.query.limit, 30, 100)).map((c) => ({
       ...c,
       cells: c.cells.map((cell) => ({ ...cell, now: current.get(`${cell.product}|${cell.color}|${cell.size}`) ?? null })),
     })),

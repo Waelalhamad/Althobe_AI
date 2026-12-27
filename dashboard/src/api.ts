@@ -649,10 +649,10 @@ export const api = {
   addStaffCash: (line: { account: Account; direction: "in" | "out"; amount: number; kind: string; statement: string; note: string }) =>
     post<CashRow>("/staff/cash", line),
   moveStaffCash: (move: { to: Account; amount: number; note: string }) => post<[CashRow, CashRow]>("/staff/cash/move", move),
-  countSheet: () => request<{ sheet: CountSheetProduct[]; last: CountStatus }>("/staff/count"),
-  sendCount: (body: { counts: CountEntry[]; extras: CountExtra[]; notes: Omit<CountNote, "at">[] }) => post<{ ok: true; id: number }>("/staff/count", body),
+  countSheet: () => request<{ sheet: CountSheetProduct[]; last: CountStatus; models: Record<string, NonNullable<CountStatus>> }>("/staff/count"),
+  sendCount: (body: { product: string; counts: CountEntry[]; extras: CountExtra[]; notes: Omit<CountNote, "at">[] }) => post<{ ok: true; id: number }>("/staff/count", body),
   uploadCountPhoto: (data: string) => post<{ file: string }>("/staff/count/photo", { data }),
-  addCountNote: (note: Omit<CountNote, "at">) => post<CountNote>("/staff/count/note", note),
+  addCountNote: (note: Omit<CountNote, "at"> & { id: number }) => post<CountNote>("/staff/count/note", note),
   stockCounts: () => request<StockCountReport[]>("/stock-counts"),
   approveCount: (id: number) => post<{ changed: number }>(`/stock-counts/${id}/approve`),
   rejectCount: (id: number, reason: string) => post<{ ok: true }>(`/stock-counts/${id}/reject`, { reason }),

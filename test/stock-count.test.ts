@@ -75,3 +75,41 @@ test("a page from before notes still sends its one note and data photos", () => 
   assert.equal(c.notes[0]!.text, "ملاحظة قديمة");
   assert.equal(c.notes[0]!.photos.length, 1);
 });
+
+test("one count per model: another model can be sent while one waits, each approved on its own", async () => {
+  const { countStatuses } = await import("../src/stockCount.ts");
+  const { listStock } = await import("../src/store.ts");
+  for (const c of listCounts(50)) if (c.status === "pending") approveCount(c.id);
+  const A = "فروة شبك";
+  const B = "طقم سادة فرملة حادّة";
+  setProductStock(A, [{ color: "بني", size: "ستاندرد", quantity: 9 }]);
+  setProductStock(B, [
+    { color: "بيج", size: "56", quantity: 3 },
+    { color: "بيج", size: "60", quantity: 4 },
+  ]);
+  const qty = (p: string, size: string) => listStock().find((r) => r.product === p && r.size === size)!.quantity;
+  const a = submitCount({ product: A, counts: [{ product: A, color: "بني", size: "ستاندرد", counted: 7 }] }, "staff") as { id: number };
+  assert.equal(typeof a, "object");
+  assert.match(String(submitCount({ product: A, counts: [{ product: A, color: "بني", size: "ستاندرد", counted: 8 }] }, "staff")), /هالموديل مبعوت/);
+  assert.equal(typeof submitCount({ product: "مو موجود", counts: [] }, "staff"), "string");
+  assert.equal(typeof submitCount({ product: B, counts: [{ product: A, color: "بني", size: "ستاندرد", counted: 1 }] }, "staff"), "string"); // another model's cell
+  const b = submitCount({ product: B, counts: [{ product: B, color: "بيج", size: "56", counted: 5 }] }, "staff") as { id: number };
+  assert.equal(typeof b, "object");
+  assert.deepEqual([...new Set(listCounts(1)[0]!.cells.map((c) => c.product))], [B]); // only its own cells
+  assert.equal(listCounts(1).length, 2); // the older one still waiting is never cut off the list
+  assert.match(String(submitCount({ counts: [{ product: A, color: "بني", size: "ستاندرد", counted: 1 }] }, "staff")), /لسا ما راجعتو/); // an old page
+
+  assert.equal(typeof addCountNote({ id: a.id, text: "وحدة معيوبة" }, "staff"), "object");
+  assert.equal(countStatuses()[A]!.notes.length, 1);
+  assert.equal(countStatuses()[B]!.notes.length, 0);
+  assert.equal("cells" in countStatuses()[A]!, false); // never the system's numbers
+
+  approveCount(b.id);
+  assert.equal(qty(B, "56"), 5);
+  assert.equal(qty(B, "60"), 4); // left blank: unchanged
+  assert.equal(qty(A, "ستاندرد"), 9); // still waiting
+  assert.equal(countStatuses()[B]!.status, "approved");
+  assert.equal(countStatuses()[A]!.status, "pending");
+  approveCount(a.id);
+  assert.equal(qty(A, "ستاندرد"), 7);
+});
