@@ -1,3 +1,4 @@
+import { noHands } from "./store.js";
 import { config } from "./config.js";
 import type { ChatTurn } from "./agent.js";
 
@@ -58,7 +59,8 @@ function describeMessage(m: ChatwootMessage): string {
   return parts.join("\n") || "[empty message]";
 }
 
-export async function sendReply(accountId: number, conversationId: number, content: string) {
+export async function sendReply(accountId: number, conversationId: number, words: string) {
+  const content = noHands(words);
   await api(`/accounts/${accountId}/conversations/${conversationId}/messages`, {
     method: "POST",
     body: JSON.stringify({ content, message_type: "outgoing", private: false }),

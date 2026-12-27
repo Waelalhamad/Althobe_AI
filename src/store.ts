@@ -89,13 +89,25 @@ type StoredMessage = {
   media?: StoredMedia;
 };
 
+// The bot never sends 👌 or 🙏: a customer asked twice, on religious grounds, and the owner agreed (Dec 2026). The model
+// copies them from its examples and its own earlier messages, so they are taken out of what is sent, saved and re-read.
+export function noHands(text: string): string {
+  if (!/👌|🙏/u.test(text)) return text;
+  const clean = text
+    .replace(/[ \t]*(?:👌|🙏)(?:\p{Emoji_Modifier}|\uFE0F)*/gu, "")
+    .replace(/^[ \t]+|[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return clean || "تمام 😊";
+}
+
 // Returns false if this WhatsApp message id was already stored (duplicate delivery).
 export function saveMessage(m: StoredMessage, fromHistory = false): boolean {
   const result = insertMessage.run(
     m.customer,
     m.role,
     m.source,
-    m.text,
+    m.source === "ai" ? noHands(m.text) : m.text,
     m.wamid ?? null,
     m.createdAt ?? Date.now(),
     fromHistory ? 1 : 0,
@@ -149,7 +161,7 @@ export function getHistory(customer: string): (ChatTurn & { imageFile?: string }
     .map((r) => {
       const isImage = r.role === "customer" && r.media_type === "image" && r.media_file && images < config.media.maxImagesPerReply;
       if (isImage) images++;
-      return { role: r.role, text: r.text, ...(isImage ? { imageFile: r.media_file! } : {}) };
+      return { role: r.role, text: r.role === "business" ? noHands(r.text) : r.text, ...(isImage ? { imageFile: r.media_file! } : {}) };
     })
     .reverse();
 }

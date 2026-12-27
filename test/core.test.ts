@@ -153,6 +153,17 @@ test("an order's color and size are the ones the customer read in the summary (#
   assert.ok(confirmedSummary([{ role: "business", text: withColor }, { role: "customer", text: "أن شاء الله" }]));
 });
 
+test("the bot sends no 👌 or 🙏; the team's own words stay as written", async () => {
+  const { noHands, saveMessage, getHistory } = await import("../src/store.ts");
+  assert.equal(noHands("485 دينار 👌 شن اللون؟"), "485 دينار شن اللون؟");
+  assert.equal(noHands("حاضر استاذ 🙏🏽\nشن المقاس؟ 👌"), "حاضر استاذ\nشن المقاس؟");
+  assert.equal(noHands("👌"), "تمام 😊");
+  assert.equal(noHands("حياك الله 😊 ❤️ 👍"), "حياك الله 😊 ❤️ 👍");
+  saveMessage({ customer: "218910000777", role: "business", source: "ai", text: "تمام استاذ 🙏" });
+  saveMessage({ customer: "218910000777", role: "business", source: "staff", text: "أهلا 🙏" });
+  assert.deepEqual(getHistory("218910000777").map((t) => t.text), ["تمام استاذ", "أهلا"]); // the model never reads them back
+});
+
 test("our own summary has every line the team expects", () => {
   const text = orderSummary({
     name: "علي الهادي",

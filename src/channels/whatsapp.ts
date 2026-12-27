@@ -8,6 +8,7 @@ import { addressGaps, checkPhoto, decideReply, freeDelivery, goesOn, MAP_LINK, t
 import { listCatalog, photoLabel, publicPhotoUrl } from "../catalog.js";
 import { downloadWhatsAppMedia, fileAsDataUrl, saveFile, transcribe } from "../media.js";
 import {
+  noHands,
   attachMedia,
   channelOf,
   getHistory,
@@ -59,8 +60,8 @@ const DARB_STATUS_AR: Record<string, string> = {
 };
 import { splitAroundPhotos, splitMessages, typingPause } from "../typing.js";
 
-const DEFAULT_HANDOFF_MESSAGE = "حاضر استاذ 🙏";
-const DEFAULT_ORDER_MESSAGE = "تم الحجز استاذ 🙏 الفريق يتواصل معاك لتأكيد موعد التوصيل. ترجع بسلامة.";
+const DEFAULT_HANDOFF_MESSAGE = "حاضر استاذ 😊";
+const DEFAULT_ORDER_MESSAGE = "تم الحجز استاذ 😊 الفريق يتواصل معاك لتأكيد موعد التوصيل. ترجع بسلامة.";
 
 // --- Webhook payload (Meta Cloud API format, only the fields we use) ---
 
@@ -736,8 +737,8 @@ async function respond(customer: string) {
         const text = !link
           ? decision.messageToCustomer || DEFAULT_ORDER_MESSAGE
           : address.includes(link)
-            ? "تمام استاذ، وصلنا اللوكيشن الجديد وحدّثنا العنوان 🙏"
-            : "وصلنا اللوكيشن استاذ 🙏 طلبك صار بالطريق مع المندوب وما فينا نغيّر العنوان هلأ، بلّغنا الفريق ليتابع مع المندوب.";
+            ? "تمام استاذ، وصلنا اللوكيشن الجديد وحدّثنا العنوان 😊"
+            : "وصلنا اللوكيشن استاذ، طلبك صار بالطريق مع المندوب وما فينا نغيّر العنوان هلأ، بلّغنا الفريق ليتابع مع المندوب.";
         const wamid = await sendText(customer, text);
         saveMessage({ customer, role: "business", source: "ai", text, wamid });
         log(key, `same order as #${same} sent again by the AI; not saved twice`);
@@ -970,7 +971,7 @@ export async function sendTeamMessage(customer: string, text: string, image?: { 
     // Messenger and Instagram photos have no caption: the text goes after it.
     const caption = !isMetaCustomer(customer) && text.length <= 1024 ? text : "";
     const link = `${config.publicUrl}/sent/${path.basename(file)}`;
-    const wamid = await sendImage(customer, link, caption);
+    const wamid = await sendImage(customer, link, caption, true);
     saveMessage({
       customer,
       role: "business",
@@ -979,9 +980,9 @@ export async function sendTeamMessage(customer: string, text: string, image?: { 
       wamid,
       media: { type: "image", file, mime: image.mime },
     });
-    if (text && !caption) saveMessage({ customer, role: "business", source: "staff", text, wamid: await sendText(customer, text) });
+    if (text && !caption) saveMessage({ customer, role: "business", source: "staff", text, wamid: await sendText(customer, text, true) });
   } else {
-    const wamid = await sendText(customer, text);
+    const wamid = await sendText(customer, text, true);
     saveMessage({ customer, role: "business", source: "staff", text, wamid });
   }
   pauseAi(customer, "team replied from the dashboard", teamPauseMinutes() / 60);
@@ -1065,12 +1066,15 @@ async function sendPhotos(customer: string, ids: string[]) {
   }
 }
 
-export function sendText(to: string, body: string) {
+// byTeam: written by a person of the team, sent as they wrote it.
+export function sendText(to: string, words: string, byTeam = false) {
+  const body = byTeam ? words : noHands(words);
   if (isMetaCustomer(to)) return metaSendText(to, body);
   return sendMessage(to, { type: "text", text: { body, preview_url: false } });
 }
 
-export function sendImage(to: string, link: string, caption = "") {
+export function sendImage(to: string, link: string, words = "", byTeam = false) {
+  const caption = byTeam ? words : noHands(words);
   // Messenger and Instagram photos carry no caption: its words (an offer's models and prices) follow as a message.
   if (isMetaCustomer(to))
     return metaSendImage(to, link).then(async (id) => {
@@ -1150,7 +1154,7 @@ export function orderConfirmation(o: CollectedOrder, sir = "استاذ"): string
   const address = o.address.replace(new RegExp(MAP_LINK.source, "gi"), "").replace(/[\s\-–,،(]+$/, "").trim();
   const place = city && !address.startsWith(city) ? [city, address].filter(Boolean).join(" - ") : address || city;
   return [
-    `تم تثبيت طلبك ${sir} 🙏`,
+    `تم تثبيت طلبك ${sir} 😊`,
     o.name.trim() && `الاسم: ${o.name.trim()}`,
     o.phone.trim() && `الرقم: ${o.phone.trim()}`,
     ...o.items.map((i) => `${i.quantity || 1} × ${[i.product || "الطقم العربي 3 قطع", i.color, i.size && `مقاس ${i.size}`].filter(Boolean).join(" ")}`),

@@ -132,7 +132,7 @@ function stockTable(): string {
     ? `
 - A "CLEARANCE OFFER" is our team's own special price for those exact pieces (a color in a size): it's allowed, above «السعر ثابت» and «ما في خصم» in the knowledge, but only for those pieces. Everything else keeps its usual price, and the delivery stays free and the payment the same.
   - For a product with sizes, offer it only once you know the customer's size (they said it, or the size table gave it from their weight) and it's exactly an offer size. Never change their size to fit an offer, and never offer it to someone whose size isn't on offer.
-  - Then, once in the chat, tell them in a few words and as good news, with the color's photo if they haven't seen it: «وعندنا عرض خاص على البني مقاس 58: 300 دينار بدل 385 👌 الكمية محدودة». A color they already chose that is on offer in their size: tell them it's on offer at that price. If they want another color, fine: its usual price.
+  - Then, once in the chat, tell them in a few words and as good news, with the color's photo if they haven't seen it: «وعندنا عرض خاص على البني مقاس 58: 300 دينار بدل 385 الكمية محدودة». A color they already chose that is on offer in their size: tell them it's on offer at that price. If they want another color, fine: its usual price.
   - For a one-size product, the offer colors can be named first when you show the colors.
   - Say «عرض خاص» or «سعر خاص», never «تصفية», «مكسرة» or «باقي قطع قليلة». Never the number of pieces.
   - In the summary and in submit_order, an offer piece's price is the offer price (total = the sum of each piece's price). The total holds that one number only («الإجمالي: 300 دينار»), never the usual price next to it: the courier collects the number written there.`
@@ -141,7 +141,7 @@ function stockTable(): string {
   const pushRules = anyPush
     ? `
 - A color marked "PUSH FIRST" is one our team wants sold first (the last pieces of that color), at its usual price:
-  - When you show or list the colors (of the product, or of the model they chose), send its photo first and name it first, and recommend it in a few words as a beautiful choice («العسلي لونه فخم ومميز 👌»). You may add «الكمية محدودة» once in the chat. For a product with sizes, only when the customer's size is one marked.
+  - When you show or list the colors (of the product, or of the model they chose), send its photo first and name it first, and recommend it in a few words as a beautiful choice («العسلي لونه فخم ومميز»). You may add «الكمية محدودة» once in the chat. For a product with sizes, only when the customer's size is one marked.
   - Never say it's the last pieces, leftovers or a clearance, never the number of pieces, and never press: if they prefer another color, sell that one gladly.
   - This holds every time colors are shown, a first reply too (a customer from a model's ad gets that model's colors right away: the marked one goes first). Only a message that shows the models (one photo per model, to choose the embroidery) keeps the photos its knowledge document names.`
     : "";
@@ -156,7 +156,7 @@ This list is the truth about what we have, above anything the knowledge document
 - A product missing from this list isn't kept in stock here: answer from the knowledge documents. A product in this list has only the colors and sizes it lists: any other color or size of it is not available, even when we have its photo or the knowledge names it.${clearanceRules}${pushRules}${
     sales.length
       ? `
-- A product marked "ON SALE «…»" is on sale: say those words as written every time you give its price, in the same sentence, as good news («${saleText(sales[0]!)} 👌»). Its price is the price the knowledge gives it, already reduced: never work out, guess or say a price «before» or «بدل», and never give the sale to another product. A product not marked has no sale.`
+- A product marked "ON SALE «…»" is on sale: say those words as written every time you give its price, in the same sentence, as good news («${saleText(sales[0]!)}»). Its price is the price the knowledge gives it, already reduced: never work out, guess or say a price «before» or «بدل», and never give the sale to another product. A product not marked has no sale.`
       : ""
   }${
     sizeLines.length

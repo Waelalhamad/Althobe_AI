@@ -17,7 +17,7 @@ function confirmation(o: OrderInput, exchange = false): string {
   const address = o.address.trim();
   const place = city && !address.startsWith(city) ? [city, address].filter(Boolean).join(" - ") : address || city;
   return [
-    "تم تثبيت طلبك استاذ 🙏",
+    "تم تثبيت طلبك استاذ 😊",
     o.name.trim() && `الاسم: ${o.name.trim()}`,
     o.phone.trim() && `الرقم: ${o.phone.trim()}`,
     ...items,
