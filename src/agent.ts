@@ -550,7 +550,9 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
     if (decision.action === "order") {
       const order = withoutPlaceholders(withLocation(decision.order, history, context.location));
       const gone = missingStock(order.items);
+      const unseen = notInSummary(order.items, history);
       const problems = [
+        ...unseen,
         ...orderProblems(order, context.chatProducts),
         ...offerPriceProblems(order.items, order.total),
         // A color or size we don't have isn't a case for the team: the AI offers what's left.
@@ -563,6 +565,8 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
         input.push(...outputItems(response, toolResults, `NOT saved: ${problems.join(" ")} Ask the customer for it (or fix the items), then send the summary again.`));
         continue;
       }
+      // Never saved with a color or size the customer didn't read in a summary: he gets it now, and confirms or corrects.
+      if (unseen.length) return { action: "reply", text: orderSummary(order), photos, usage };
       return { ...decision, order, usage };
     }
     // After a refused order the AI may tell the customer it's booked anyway: then it is saved as it was, and the
@@ -606,10 +610,12 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       if (!decision.text) return { ...decision, photos, usage };
       const again = repeatedQuestion(decision.text, history);
       const bare = barePrice(decision.text, history);
+      const lacks = summaryLacks(decision.text);
       const style = [
         ...styleProblems(decision.text),
         ...priceProblems(decision.text, history),
         ...(bare ? [bare] : []),
+        ...(lacks ? [lacks] : []),
         ...(again
           ? [`You already asked «${again}؟» in this chat and they didn't answer it. Keep the rest, but end with a different easy question that moves the sale on: their weight if we don't know it («قولي وزنك تقريباً ونقولك مقاسك؟»), or a choice between two colors in stock («تميل للكحلي ولا الأسود؟»). If they asked something, answer it first.`]
           : []),
@@ -1084,6 +1090,36 @@ export function summaryAnswered(history: ChatTurn[]): boolean {
   return last >= 0 && history.slice(last + 1).some((t) => t.role === "customer");
 }
 
+// The same letters however they're written: «أسود» / «اسود» / «الأسود», «كحلى» / «كحلي».
+const letters = (t: string) => t.replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+
+// The order's colors and sizes that weren't in the summary the customer said yes to: he confirmed a summary with no
+// color, the model filled in «بيج», he had asked for black (#394, Dec 2026).
+export function notInSummary(items: OrderItem[], history: ChatTurn[]): string[] {
+  const summary = letters(history.findLast((t) => t.role === "business" && SUMMARY.test(t.text))?.text ?? "");
+  if (!summary) return [];
+  return items.flatMap((i) => {
+    const color = letters(String(i.color ?? "")).trim();
+    const size = letters(String(i.size ?? "")).trim();
+    return [
+      ...(color && !color.split(/\s+/).every((w) => summary.includes(w.replace(/^ال(?=\S{3,})/, "")))
+        ? [`The color "${i.color}" isn't in the summary the customer confirmed. Never fill in a color: find in the chat the one THEY named or pointed at; if there is none, ask. Then send the full summary with it.`]
+        : []),
+      ...(size && !ONE_SIZE.test(size) && !summary.includes(size) ? [`The size "${i.size}" isn't in the summary the customer confirmed: send the full summary with the size they agreed to.`] : []),
+    ];
+  });
+}
+
+// A summary about to go out with no color (or no size, for a product that has sizes).
+export function summaryLacks(text: string): string | undefined {
+  if (!SUMMARY.test(text) || !SUMMARY_ASK.test(text.replace(/[ً-ْ]/g, ""))) return undefined;
+  const COLOR = /(?:ا?لا?لوان|اللون)|اسود|ابيض|بيج|كريمي|فضي|رصاصي|بني|كحلي|زيتي|عنابي|سماوي|ازرق|عسلي|رمادي/;
+  const t = letters(text);
+  const missing = [!COLOR.test(t) && "the color", /طقم/.test(t) && !/مقاس/.test(t) && "the size"].filter(Boolean);
+  if (!missing.length) return undefined;
+  return `The summary is missing ${missing.join(" and ")}. Write the one THEY chose in this chat (their words, or the photo they pointed at); never guess. If they never chose, don't send a summary: ask for it.`;
+}
+
 // The summary in the knowledge documents' format, for when the model won't write it.
 export function orderSummary(order: CollectedOrder): string {
   const items = order.items.length ? order.items : [{ product: "", color: "", size: "", quantity: 1 }];
@@ -1146,6 +1182,7 @@ function orderProblems(order: CollectedOrder, said?: { fur: boolean; set: boolea
     ...order.items.flatMap((i, n) => [
       // A product sold in one size has none to ask.
       ...(String(i.size ?? "").trim() || !hasSizes(i.product) ? [] : [`Item ${n + 1} (${i.color || i.product}) has no size.`]),
+      ...(String(i.color ?? "").trim() || !SET_NAME.test(i.product || "طقم") ? [] : [`Item ${n + 1} has no color: find in the chat the color THEY chose, or ask. Never fill one in.`]),
       // Only for the set: another product's model can be several colors in one piece ("أسود وبيج").
       ...(SET_NAME.test(i.product || "طقم") && /[،,]|\sو\s?\S/.test(i.color ?? "") ? [`Item ${n + 1} has more than one color ("${i.color}"): each color is its own item with its own size.`] : []),
     ]),
@@ -1321,7 +1358,7 @@ export function confirmedSummary(history: ChatTurn[]): boolean {
   const lastOurs = history.findLastIndex((t) => t.role === "business");
   if (lastOurs < 0 || !SUMMARY_ASK.test(history[lastOurs]!.text.replace(/[ً-ْ]/g, ""))) return false;
   const theirs = history.slice(lastOurs + 1).filter((t) => t.role === "customer");
-  return theirs.length > 0 && theirs.every((t) => YES_WORDS.test(t.text.trim().replace(/\s+/g, " ")));
+  return theirs.length > 0 && theirs.every((t) => YES_WORDS.test(t.text.trim().replace(/\s+/g, " ").replace(/[أإ]ن (?=شاء)/g, "ان ")));
 }
 // Asking to confirm once more, without a changed summary.
 export const asksAgain = (text: string) => !SUMMARY.test(text) && (SUMMARY_ASK.test(text.replace(/[ً-ْ]/g, "")) || /(?:نثب?ت|نأكد|نؤكد)(?:ه|ها|لك|هولك|هالك)?\s*(?:استاذة?)?\s*[؟?]/.test(text.replace(/[ً-ْ]/g, "")));

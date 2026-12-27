@@ -134,6 +134,25 @@ test("«اوكي» to the summary saves the order; it isn't asked again", async 
   assert.ok(goesOn("تمام", "مصرف الصحارى\nرقم الحساب: LY91\nبعد التحويل ابعتلنا صورة الإيصال استاذ 🙏"));
 });
 
+test("an order's color and size are the ones the customer read in the summary (#394: asked black, shipped beige)", async () => {
+  const { notInSummary, summaryLacks, confirmedSummary } = await import("../src/agent.ts");
+  const { config } = await import("../src/config.ts");
+  assert.ok(config.historyLimit >= 60);
+  const without = "المنتج: طقم عربي رسمي\nالمقاس: 58\nالعدد: 1\nالاسم: صلاح\nالرقم: 0912123777\nنثبّتلك الطلب استاذ؟";
+  const withColor = without.replace("المقاس", "اللون: أسود\nالمقاس");
+  const history = (text: string) => [{ role: "customer" as const, text: "اسود" }, { role: "business" as const, text }, { role: "customer" as const, text: "نعم" }];
+  const item = (color: string, size = "58") => [{ product: "طقم عربي رسمي", color, size, quantity: 1 }];
+  assert.equal(notInSummary(item("بيج"), history(without)).length, 1);
+  assert.equal(notInSummary(item("بيج"), history(withColor)).length, 1);
+  assert.equal(notInSummary(item("اسود"), history(withColor)).length, 0);
+  assert.equal(notInSummary(item("الأسود", "60"), history(withColor)).length, 1);
+  assert.equal(notInSummary(item("بني فاتح"), history(without.replace("المقاس", "- بني فاتح مقاس 58\nالمقاس"))).length, 0);
+  assert.match(summaryLacks(without)!, /color/);
+  assert.equal(summaryLacks(withColor), undefined);
+  assert.equal(summaryLacks("شن المقاس اللي تبيه؟"), undefined);
+  assert.ok(confirmedSummary([{ role: "business", text: withColor }, { role: "customer", text: "أن شاء الله" }]));
+});
+
 test("our own summary has every line the team expects", () => {
   const text = orderSummary({
     name: "علي الهادي",

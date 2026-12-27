@@ -161,7 +161,9 @@ export const config = {
   debounceMs: Number(optional("REPLY_DEBOUNCE_MS", "4000")),
 
   // How many recent messages of the conversation the AI sees.
-  historyLimit: Number(optional("HISTORY_LIMIT", "20")),
+  // 20 lost what the customer had chosen: six color photos and the talk about size and price pushed his «اسود» out, and
+  // the order was saved and shipped beige (#394, Dec 2026).
+  historyLimit: Number(optional("HISTORY_LIMIT", "80")),
 };
 
 // OpenAI list prices in US$ per 1M tokens, by model name prefix (the API answers with e.g. "gpt-5.5-2026-04-23").
