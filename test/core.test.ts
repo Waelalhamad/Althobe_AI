@@ -153,6 +153,29 @@ test("an order's color and size are the ones the customer read in the summary (#
   assert.ok(confirmedSummary([{ role: "business", text: withColor }, { role: "customer", text: "أن شاء الله" }]));
 });
 
+test("a customer who wants two gets two (#418: summary of one fur for 670, one saved for 335)", async () => {
+  const { otherTotal, summaryMiscount, piecesAsked, orderSummary } = await import("../src/agent.ts");
+  const us = (text: string) => ({ role: "business" as const, text });
+  const them = (text: string) => ({ role: "customer" as const, text });
+  const fur = (color: string) => ({ product: "فروة أبو شهري مطرز حلزون", color, size: "ستاندرد", quantity: 1 });
+  const summary = "المنتج: فروة أبو شهري مطرز حلزون\nاللون: أسود\nالعدد: 1\nالاسم: مهند\nالرقم: 0918459771\nالإجمالي: 670 دينار، والتوصيل مجاني\nنثبّتلك الطلب استاذ؟";
+  const chat = [us("السعر ثابت 335 للوحدة"), them("اسمعني عطني لثنين الاسود ولبني")];
+  assert.match(summaryMiscount(summary, chat)!, /price of 2/);
+  assert.match(summaryMiscount(summary.replace("670", "335"), chat)!, /asked for two/);
+  assert.equal(summaryMiscount(summary.replace("670", "335"), [...chat, them("خلاص وحدة بس")]), undefined);
+  assert.equal(summaryMiscount(summary.replace("670", "335"), [chat[0]!, them("نبي الاسود")]), undefined);
+  const said = [...chat, us(summary), them("اي")];
+  assert.equal(otherTotal({ items: [fur("أسود")], total: "335 دينار" }, said).length, 1);
+  const both = { name: "مهند", phone: "0918459771", city: "الكفرة", address: "الجوف", items: [fur("أسود"), fur("بني")], total: "670 دينار", notes: "" };
+  const good = orderSummary(both);
+  assert.equal(summaryMiscount(good, chat), undefined);
+  assert.deepEqual(otherTotal(both, [...chat, us(good), them("اي")]), []);
+  assert.deepEqual(otherTotal({ ...both, total: "1,455 دينار" }, [us(good.replace("670", "1455")), them("اي")]), []);
+  assert.deepEqual(otherTotal(both, said), []); // «العدد: 1» with the price of both: saved, not asked again
+  for (const two of ["انا نبي اثنين", "يجي اخد اثنين", "لا نبي لثنين", "نبي زوز", "طقمين"]) assert.equal(piecesAsked([them(two)]), 2, two);
+  for (const other of ["يوصل يوم الاثنين؟", "العدد وحدة", "نحجز اثنين وستين", "السلام عليكم"]) assert.notEqual(piecesAsked([them(other)]), 2, other);
+});
+
 test("the bot sends no 👌 or 🙏; the team's own words stay as written", async () => {
   const { noHands, saveMessage, getHistory } = await import("../src/store.ts");
   assert.equal(noHands("485 دينار 👌 شن اللون؟"), "485 دينار شن اللون؟");

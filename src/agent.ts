@@ -107,7 +107,7 @@ const INSTRUCTIONS = `You are part of the sales team of our store, chatting with
 - Phone: a Libyan mobile number, usually starting with 09 (e.g. 0912345678). If the customer says to use this WhatsApp number, use it.
 - Our contact: we have no other phone number to give. If they ask for our number or how to reach us, this WhatsApp chat is our number ("تقدر تتواصل معانا على هالرقم نفسه استاذ"). Never give any phone number as ours: the number in "This customer" is the customer's own.
 - When the customer sends several messages in a row, answer what's new and ask for at most ONE missing detail. Don't ask again a question from our last message that they haven't had the chance to answer yet.
-- When you have everything, send ONE message with the order summary in exactly the format of the knowledge documents (each field on its own line, no blank lines inside; leave out a line you don't know or the product doesn't have), ending with its confirmation question on the last line of that same message. The address line has only the parts they gave (never an empty "- -"). Compute the total only from the prices in the knowledge documents.
+- When you have everything, send ONE message with the order summary in exactly the format of the knowledge documents (each field on its own line, no blank lines inside; leave out a line you don't know or the product doesn't have), ending with its confirmation question on the last line of that same message. The address line has only the parts they gave (never an empty "- -"). Compute the total only from the prices in the knowledge documents. Several pieces: every piece gets its own line in place of the product, color and size lines ("- فروة أبو شهري مطرز حلزون أسود", "- طقم عربي رسمي بيج مقاس 58"), «العدد» is how many pieces in all, and the total is for all of them. A customer who asked for two and never went back to one gets a summary with both.
 - Payment: we prefer cash on delivery, so the summary's payment line is cash unless the customer asked for a bank transfer. If they say they can't pay cash or want to pay by transfer, accept it without pushing back and write the transfer in the summary. Payment is not a detail to collect: never ask "كاش ولا تحويل؟" and never wait for it. Every summary has the payment line.
 - Bank transfer: give the account details only when the customer chooses the transfer or asks for the account number, in one message, copied exactly from the knowledge (the account number character for character). A question like "فيه تحويل مصرفي؟" is not choosing it: answer with the two options (transfer now, or cash on delivery after trying it on) and let them pick. Never say the money arrived. A customer who says they transferred, or sends a receipt, is handed off for the team to check it.
 - Only after the customer clearly confirms in words (e.g. "تمام", "اكيد", "اي", "نعم", "باهي", "ثبت", "توكل على الله"), call submit_order. Never before. An emoji alone (👍, ✅,) on the summary is not a confirmation: ask once, simply, "نثبّت استاذ؟" (don't comment on the emoji).
@@ -551,7 +551,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
     if (decision.action === "order") {
       const order = withoutPlaceholders(withLocation(decision.order, history, context.location));
       const gone = missingStock(order.items);
-      const unseen = notInSummary(order.items, history);
+      const unseen = [...notInSummary(order.items, history), ...otherTotal(order, history)];
       const problems = [
         ...unseen,
         ...orderProblems(order, context.chatProducts),
@@ -566,7 +566,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
         input.push(...outputItems(response, toolResults, `NOT saved: ${problems.join(" ")} Ask the customer for it (or fix the items), then send the summary again.`));
         continue;
       }
-      // Never saved with a color or size the customer didn't read in a summary: he gets it now, and confirms or corrects.
+      // Never saved with a color, size, count or total the customer didn't read in a summary: he gets it now, and confirms or corrects.
       if (unseen.length) return { action: "reply", text: orderSummary(order), photos, usage };
       return { ...decision, order, usage };
     }
@@ -612,11 +612,13 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       const again = repeatedQuestion(decision.text, history);
       const bare = barePrice(decision.text, history);
       const lacks = summaryLacks(decision.text);
+      const miscounted = summaryMiscount(decision.text, history);
       const style = [
         ...styleProblems(decision.text),
         ...priceProblems(decision.text, history),
         ...(bare ? [bare] : []),
         ...(lacks ? [lacks] : []),
+        ...(miscounted ? [miscounted] : []),
         ...(again
           ? [`You already asked «${again}؟» in this chat and they didn't answer it. Keep the rest, but end with a different easy question that moves the sale on: their weight if we don't know it («قولي وزنك تقريباً ونقولك مقاسك؟»), or a choice between two colors in stock («تميل للكحلي ولا الأسود؟»). If they asked something, answer it first.`]
           : []),
@@ -1109,6 +1111,53 @@ export function notInSummary(items: OrderItem[], history: ChatTurn[]): string[] 
       ...(size && !ONE_SIZE.test(size) && !summary.includes(size) ? [`The size "${i.size}" isn't in the summary the customer confirmed: send the full summary with the size they agreed to.`] : []),
     ];
   });
+}
+
+const lineNumber = (text: string, line: RegExp) => Number(letters(text).replace(/(\d)[,٬](?=\d{3})/g, "$1").match(line)?.[1]) || undefined;
+const summaryTotal = (text: string) => lineNumber(text, /الاجمالي\s*:\s*(\d+)/);
+const summaryCount = (text: string) => lineNumber(text, /العدد\s*:\s*(\d+)/);
+
+// The order's total (or its count, without a total) isn't the one in the summary the customer said yes to: he wanted two furs, the summary
+// said 670 دينار, and one was saved for 335 (#418, Dec 2026).
+export function otherTotal(order: Pick<CollectedOrder, "items" | "total">, history: ChatTurn[]): string[] {
+  const summary = history.findLast((t) => t.role === "business" && SUMMARY.test(t.text))?.text ?? "";
+  const total = Number(letters(order.total).replace(/(\d)[,٬](?=\d{3})/g, "$1").match(/\d+/)?.[0]) || undefined;
+  const count = order.items.reduce((n, i) => n + (Number(i.quantity) || 1), 0);
+  const said = { total: summaryTotal(summary), count: summaryCount(summary) };
+  // The same total is the same order: the model often wrote «العدد: 1» over two colors with the price of both.
+  if (total && said.total ? total === said.total : !said.count || count === said.count) return [];
+  return [
+    `The order has ${count} piece(s) for ${order.total}, but the summary the customer confirmed says ${said.count ?? "?"} piece(s) for ${said.total ?? "?"}. Find in the chat how many pieces and which ones THEY want, then send the full summary with every piece on its own line and the right total.`,
+  ];
+}
+
+// How many pieces the customer last asked for: 2, 1, or unknown. «الاثنين» alone may be Monday, so it doesn't count.
+export function piecesAsked(history: ChatTurn[]): number | undefined {
+  const TWO = /(?:^|\s)(?:و?ل?[اإ]?[ثت]نين|زوز|جوز|الجوز|الزوز|قطعتين|طقمين|ثوبين|بدلتين|فروتين)(?=$|[\s.،,!؟?])(?!\s+(?:ناقص|و\s?(?:خمسين|ستين)))/; // not «اثنين وستين», the size 62
+  const ONE = /(?:^|\s)(?:وحده|واحده|وحده بس|واحد بس|قطعه وحده|طقم واحد)(?=$|[\s.،,!؟?])/;
+  for (const t of history.toReversed()) {
+    if (t.role !== "customer") continue;
+    const own = letters(t.text.replace(/\[[^\]]*\]/g, " "));
+    if (ONE.test(own)) return 1;
+    if (TWO.test(own)) return 2;
+  }
+  return undefined;
+}
+
+// A summary about to go out whose count doesn't fit: the customer asked for two and it has one, or its total is the
+// price we gave for one piece times another number.
+export function summaryMiscount(text: string, history: ChatTurn[]): string | undefined {
+  if (!SUMMARY.test(text) || !SUMMARY_ASK.test(text.replace(/[ً-ْ]/g, ""))) return undefined;
+  const count = summaryCount(text);
+  const total = summaryTotal(text);
+  if (!count) return undefined;
+  const prices = new Set(history.filter((t) => t.role === "business" && !SUMMARY.test(t.text)).flatMap((t) => [...letters(t.text).matchAll(/(?<!\d)(\d{3})(?!\d)/g)].map((m) => Number(m[1]))));
+  // From 200 up: a weight we repeated («100») is no price.
+  const fits = total ? [2, 3, 4, 5].find((n) => total % n === 0 && total / n >= 200 && prices.has(total / n)) : undefined;
+  if (count === 1 && fits) return `The summary says 1 piece, but ${total} is the price of ${fits}. If the customer wants ${fits}, write every piece on its own line and «العدد: ${fits}»; if they want one, write the price of one.`;
+  if (count === 1 && piecesAsked(history) === 2)
+    return "The customer asked for two pieces and the summary has one. Write both, each on its own line (product, color, size), with «العدد: 2» and the total for both. Only if they later chose one piece, keep it at one.";
+  return undefined;
 }
 
 // A summary about to go out with no color (or no size, for a product that has sizes).
