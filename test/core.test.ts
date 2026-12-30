@@ -153,6 +153,23 @@ test("an order's color and size are the ones the customer read in the summary (#
   assert.ok(confirmedSummary([{ role: "business", text: withColor }, { role: "customer", text: "أن شاء الله" }]));
 });
 
+test("no summary and no order without an address, or with only the WhatsApp profile's name (#421)", async () => {
+  const { noPlace, summaryNoPlace, profileName } = await import("../src/agent.ts");
+  const summary = "المنتج: طقم عربي رسمي\nاللون: بيج\nالمقاس: 58\nالعدد: 1\nالاسم: المهدي عبدالله الخاص\nالرقم: 0927494891\nالإجمالي: 485 دينار\nنثبّتلك الطلب استاذ؟";
+  assert.ok(summaryNoPlace(summary));
+  assert.ok(summaryNoPlace(summary.replace("الإجمالي", "العنوان: -\nالإجمالي")));
+  assert.ok(!summaryNoPlace(summary.replace("الإجمالي", "العنوان: ودان\nالإجمالي")));
+  assert.ok(!summaryNoPlace("ووين بالزبط؟"));
+  assert.ok(noPlace({ city: "", address: " - " }));
+  assert.ok(!noPlace({ city: "بنغازي", address: "" }));
+  assert.ok(!noPlace({ city: "", address: "https://maps.app.goo.gl/x" }));
+  const them = (text: string) => [{ role: "customer" as const, text }];
+  const context = { customerName: "المهدي  عبدالله الخاص" };
+  assert.ok(profileName("المهدي عبدالله الخاص", them("تم"), context));
+  assert.ok(!profileName("المهدي عبدالله الخاص", them("المهدى عبدالله"), context));
+  assert.ok(!profileName("علي سالم", them("تم"), context));
+});
+
 test("a customer who wants two gets two (#418: summary of one fur for 670, one saved for 335)", async () => {
   const { otherTotal, summaryMiscount, piecesAsked, orderSummary } = await import("../src/agent.ts");
   const us = (text: string) => ({ role: "business" as const, text });

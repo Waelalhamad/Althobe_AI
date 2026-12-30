@@ -107,7 +107,7 @@ const INSTRUCTIONS = `You are part of the sales team of our store, chatting with
 - Phone: a Libyan mobile number, usually starting with 09 (e.g. 0912345678). If the customer says to use this WhatsApp number, use it.
 - Our contact: we have no other phone number to give. If they ask for our number or how to reach us, this WhatsApp chat is our number ("تقدر تتواصل معانا على هالرقم نفسه استاذ"). Never give any phone number as ours: the number in "This customer" is the customer's own.
 - When the customer sends several messages in a row, answer what's new and ask for at most ONE missing detail. Don't ask again a question from our last message that they haven't had the chance to answer yet.
-- When you have everything, send ONE message with the order summary in exactly the format of the knowledge documents (each field on its own line, no blank lines inside; leave out a line you don't know or the product doesn't have), ending with its confirmation question on the last line of that same message. The address line has only the parts they gave (never an empty "- -"). Compute the total only from the prices in the knowledge documents. Several pieces: every piece gets its own line in place of the product, color and size lines ("- فروة أبو شهري مطرز حلزون أسود", "- طقم عربي رسمي بيج مقاس 58"), «العدد» is how many pieces in all, and the total is for all of them. A customer who asked for two and never went back to one gets a summary with both.
+- When you have everything, send ONE message with the order summary in exactly the format of the knowledge documents (each field on its own line, no blank lines inside; leave out a line the product doesn't have, like the size of a one-size product), ending with its confirmation question on the last line of that same message. No summary before they gave you, in this chat, their name and where they live: if one is missing, ask for it instead, even when they already said "تم" or "احجز". The address line has only the parts they gave (never an empty "- -"). Compute the total only from the prices in the knowledge documents. Several pieces: every piece gets its own line in place of the product, color and size lines ("- فروة أبو شهري مطرز حلزون أسود", "- طقم عربي رسمي بيج مقاس 58"), «العدد» is how many pieces in all, and the total is for all of them. A customer who asked for two and never went back to one gets a summary with both.
 - Payment: we prefer cash on delivery, so the summary's payment line is cash unless the customer asked for a bank transfer. If they say they can't pay cash or want to pay by transfer, accept it without pushing back and write the transfer in the summary. Payment is not a detail to collect: never ask "كاش ولا تحويل؟" and never wait for it. Every summary has the payment line.
 - Bank transfer: give the account details only when the customer chooses the transfer or asks for the account number, in one message, copied exactly from the knowledge (the account number character for character). A question like "فيه تحويل مصرفي؟" is not choosing it: answer with the two options (transfer now, or cash on delivery after trying it on) and let them pick. Never say the money arrived. A customer who says they transferred, or sends a receipt, is handed off for the team to check it.
 - Only after the customer clearly confirms in words (e.g. "تمام", "اكيد", "اي", "نعم", "باهي", "ثبت", "توكل على الله"), call submit_order. Never before. An emoji alone (👍, ✅,) on the summary is not a confirmation: ask once, simply, "نثبّت استاذ؟" (don't comment on the emoji).
@@ -546,7 +546,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
         );
         continue;
       }
-      return { action: "reply", text: orderSummary(noSummary), photos, usage };
+      return { action: "reply", text: noPlace(noSummary) ? ASK_PLACE : orderSummary(noSummary), photos, usage };
     }
     if (decision.action === "order") {
       const order = withoutPlaceholders(withLocation(decision.order, history, context.location));
@@ -554,6 +554,8 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       const unseen = [...notInSummary(order.items, history), ...otherTotal(order, history)];
       const problems = [
         ...unseen,
+        ...(noPlace(order) ? ["The order has no city and no area: the customer never said where they live. Ask for it («ووين بالزبط؟ المدينة والمنطقة»)."] : []),
+        ...(profileName(order.name, history, context) ? [PROFILE_NAME] : []),
         ...orderProblems(order, context.chatProducts),
         ...offerPriceProblems(order.items, order.total),
         // A color or size we don't have isn't a case for the team: the AI offers what's left.
@@ -566,13 +568,15 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
         input.push(...outputItems(response, toolResults, `NOT saved: ${problems.join(" ")} Ask the customer for it (or fix the items), then send the summary again.`));
         continue;
       }
+      // Never booked with nowhere to send it (#421, Dec 2026).
+      if (noPlace(order)) return { action: "reply", text: ASK_PLACE, photos, usage };
       // Never saved with a color, size, count or total the customer didn't read in a summary: he gets it now, and confirms or corrects.
       if (unseen.length) return { action: "reply", text: orderSummary(order), photos, usage };
       return { ...decision, order, usage };
     }
     // After a refused order the AI may tell the customer it's booked anyway: then it is saved as it was, and the
     // team sees what's missing (see addressGaps), rather than a "booked" customer with no order.
-    if (decision.action === "reply" && refusedOrder && /تم\s*(ال)?حجز|تم\s*تثبيت|ثبتنالك|انحجز/.test(decision.text)) {
+    if (decision.action === "reply" && refusedOrder && !noPlace(refusedOrder.order) && /تم\s*(ال)?حجز|تم\s*تثبيت|ثبتنالك|انحجز/.test(decision.text)) {
       return { ...refusedOrder, messageToCustomer: decision.text, usage };
     }
     // "تم الحجز" with no order saved in this chat: the customer waits for a set nobody will send (Dec 2026).
@@ -600,7 +604,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
     }
     // Refused for a missing summary and the model still didn't write one: our own summary goes instead.
     if (decision.action === "reply" && noSummary && !SUMMARY.test(decision.text)) {
-      return { action: "reply", text: orderSummary(noSummary), photos, usage };
+      return { action: "reply", text: noPlace(noSummary) ? ASK_PLACE : orderSummary(noSummary), photos, usage };
     }
     if (decision.action === "reply" && silenceNote(decision.text) && !photos.length) {
       return { action: "none", reason: decision.text.replace(/\s+/g, " ").slice(0, 200), usage };
@@ -619,6 +623,8 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
         ...(bare ? [bare] : []),
         ...(lacks ? [lacks] : []),
         ...(miscounted ? [miscounted] : []),
+        ...(summaryNoPlace(decision.text) ? ["NOT sent: the summary has no address, the customer never said where they live. Don't send a summary now: ask for the city and the area in one short message («ووين بالزبط؟ المدينة والمنطقة ولو تقدر ابعتلنا اللوكيشن يسهّل عالمندوب»). If they did say it in this chat, add the «العنوان» line."] : []),
+        ...(SUMMARY.test(decision.text) && profileName(decision.text.match(/الاسم\s*:\s*([^\n]+)/)?.[1], history, context) ? [PROFILE_NAME] : []),
         ...(again
           ? [`You already asked «${again}؟» in this chat and they didn't answer it. Keep the rest, but end with a different easy question that moves the sale on: their weight if we don't know it («قولي وزنك تقريباً ونقولك مقاسك؟»), or a choice between two colors in stock («تميل للكحلي ولا الأسود؟»). If they asked something, answer it first.`]
           : []),
@@ -628,6 +634,8 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
         input.push(...outputItems(response, toolResults), { role: "developer", content: styleFeedback(style) });
         continue;
       }
+      // Still no address after the rewrite: the question goes, not the summary.
+      if (summaryNoPlace(decision.text)) return { action: "reply", text: ASK_PLACE, photos, usage };
       decision.text = withPaymentTerms(fixedStyle(decision.text), history);
       // Still a note to itself after the rewrite.
       if (talksAboutCustomer(decision.text)) return insteadOfNote(decision.text, photos, history, usage);
@@ -1111,6 +1119,22 @@ export function notInSummary(items: OrderItem[], history: ChatTurn[]): string[] 
       ...(size && !ONE_SIZE.test(size) && !summary.includes(size) ? [`The size "${i.size}" isn't in the summary the customer confirmed: send the full summary with the size they agreed to.`] : []),
     ];
   });
+}
+
+// Nowhere to send it: no city, no area and no map location. The customer said «تم» to «نحجزلك؟», got a summary with no
+// address line, and it was booked (#421, Dec 2026).
+const ASK_PLACE = "باهي استاذ، ووين بالزبط نوصلوهولك؟ المدينة والمنطقة، ولو تقدر ابعتلنا اللوكيشن يسهّل عالمندوب";
+export const noPlace = (order: Pick<CollectedOrder, "city" | "address">) => !/\p{L}{2,}/u.test(`${order.city} ${order.address}`);
+export const summaryNoPlace = (text: string) => SUMMARY.test(text) && SUMMARY_ASK.test(text.replace(/[ً-ْ]/g, "")) && !/العنوان\s*:[^\n]*\p{L}{2,}/u.test(text);
+
+// The name is the one on their WhatsApp profile, and they never wrote any of it: it may be a nickname or somebody else.
+const PROFILE_NAME = "The name is only the one on their WhatsApp profile: the customer never gave it. Don't use it: ask for their name for the delivery (with the phone or the address if that's missing too).";
+export function profileName(name: string | undefined, history: ChatTurn[], context: { customerName?: string; background?: string }): boolean {
+  const words = (t: string) => letters(t).split(/[^\p{L}]+/u).filter((w) => w.length > 1);
+  const given = words(name ?? "");
+  if (!given.length || given.join(" ") !== words(context.customerName ?? "").join(" ")) return false;
+  const theirs = new Set(words([...history.filter((t) => t.role === "customer").map((t) => t.text), context.background ?? ""].join(" ")));
+  return !given.some((w) => theirs.has(w));
 }
 
 const lineNumber = (text: string, line: RegExp) => Number(letters(text).replace(/(\d)[,٬](?=\d{3})/g, "$1").match(line)?.[1]) || undefined;
