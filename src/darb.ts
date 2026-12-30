@@ -1,7 +1,7 @@
 // Darb Assabil (درب السبيل), our courier: a confirmed order becomes a shipment from the dashboard, the way the team
 // used to enter it by hand in their app (same service, product titles, free box, delivery paid from the sales).
 import { config } from "./config.js";
-import { db, PAYMENT_LABEL, setOrderStatus, type OrderItem, type OrderStatus, type Payment } from "./store.js";
+import { db, PAYMENT_LABEL, sentAfterBankDetails, setOrderStatus, type OrderItem, type OrderStatus, type Payment } from "./store.js";
 import { log } from "./scheduler.js";
 
 const MALE_DELIVERY = "6783c612dcf305c9e775c987"; // "توصيل رجالي", the account's default service
@@ -112,6 +112,7 @@ export type OrderRow = {
   payment: Payment | "";
   darb_id: string | null;
   darb_ref: string | null;
+  created_at: number;
 };
 
 export const loadOrder = (id: number) => db.prepare("SELECT * FROM orders WHERE id = ?").get(id) as OrderRow | undefined;
@@ -158,6 +159,8 @@ export async function shipmentPreview(orderId: number) {
     total: amount(order.total) ?? 0,
     phone: intlPhone(order.phone) ?? intlPhone(order.customer) ?? "",
     lines: items.map((i) => ({ title: productTitle(i), quantity: i.quantity })),
+    // A transfer goes out with nothing to collect: the form warns when no receipt came (#417, Dec 2026).
+    receipt: order.notes.includes("🧾") || sentAfterBankDetails(order.customer, order.created_at - 3 * 86_400_000),
     darbRef: order.darb_ref,
     // Where the shipment went last time (our copy of it): a resend starts from it, and the team checks it.
     previous: order.darb_id
@@ -256,7 +259,9 @@ export async function sendToDarb(orderId: number, input: ShipmentInput): Promise
     to: destination(input),
     tags: [order.name.trim(), `#${order.id}`].filter(Boolean),
   });
-  db.prepare("UPDATE orders SET darb_id = ?, darb_ref = ?, darb_status = ?, darb_at = ?, updated_at = ? WHERE id = ?").run(
+  // The payment picked in the form is the order's from now on: #417 went as a transfer and stayed «كاش» here.
+  db.prepare("UPDATE orders SET payment = ?, darb_id = ?, darb_ref = ?, darb_status = ?, darb_at = ?, updated_at = ? WHERE id = ?").run(
+    input.payment!,
     shipment._id,
     shipment.reference,
     shipment.status ?? "pending",
@@ -281,6 +286,7 @@ export async function updateDarbShipment(orderId: number, input: ShipmentInput) 
     products: products(JSON.parse(order.items) as OrderItem[], charge(input).collect),
     paymentBy: charge(input).paymentBy,
   });
+  db.prepare("UPDATE orders SET payment = ?, updated_at = ? WHERE id = ?").run(input.payment!, Date.now(), orderId);
   log("darb", `order #${orderId}: shipment ${order.darb_ref} updated (${input.city} / ${input.area}, ${input.payment})`);
   return { ok: true };
 }

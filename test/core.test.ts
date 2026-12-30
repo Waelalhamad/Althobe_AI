@@ -415,3 +415,97 @@ test("the marked color's photo goes first", async () => {
   deleteProductStock("فروة تجربة الصور");
   assert.deepEqual(markedFirst(photos).map((p) => p.id), ["a", "b"]);
 });
+
+test("a cash order paid by transfer instead: the order changes and goes back with the bank details (#417)", async () => {
+  const { bankDetails } = await import("../src/agent.ts");
+  const { orderConfirmation, transferConfirmation } = await import("../src/channels/whatsapp.ts");
+  const { db, saveOrder, saveMessage, cashOrderOf, payByTransfer, sentAfterBankDetails } = await import("../src/store.ts");
+  const order = { name: "محمود", phone: "0911110813", city: "طرابلس", address: "غوط الشعال", items: [{ product: "طقم عربي رسمي", color: "أسود", size: "60", quantity: 1 }], total: "485 دينار", notes: "", payment: "cash" as const };
+  const cash = orderConfirmation(order);
+  assert.match(cash, /الدفع: كاش عند الاستلام\nوكان تحب تدفع بتحويل مصرفي، قوللنا استاذ$/);
+  assert.doesNotMatch(orderConfirmation({ ...order, payment: "transfer" }), /وكان تحب/);
+
+  const details = bankDetails()!;
+  assert.match(details, /^مصرف الصحارى\nرقم الحساب: LY\d{23}\nالاسم: /);
+  assert.equal(bankDetails("> بلا رقم\nنص"), undefined);
+  const text = transferConfirmation(order, details, "استاذة");
+  assert.match(text, /^تم تعديل طلبك استاذة 😊\nالاسم: محمود\n/);
+  assert.match(text, /الدفع: تحويل مصرفي\nمصرف الصحارى\n/);
+  assert.match(text, /ابعتلنا صورة الإيصال استاذة/);
+  assert.doesNotMatch(text, /كاش|وكان تحب/);
+
+  const customer = "218911110813";
+  const id = saveOrder({ customer, channel: "whatsapp", ...order, status: "confirmed" });
+  assert.equal(cashOrderOf(customer), id);
+  // Already at Darb: not changed from here.
+  db.prepare("UPDATE orders SET darb_ref = 'SH1' WHERE id = ?").run(id);
+  assert.equal(cashOrderOf(customer), undefined);
+  assert.equal(payByTransfer(id), false);
+  db.prepare("UPDATE orders SET darb_ref = NULL WHERE id = ?").run(id);
+  // Two open orders: which one? The team answers.
+  const other = saveOrder({ customer, channel: "whatsapp", ...order, status: "confirmed" });
+  assert.equal(cashOrderOf(customer), undefined);
+  db.prepare("DELETE FROM orders WHERE id = ?").run(other);
+  assert.equal(payByTransfer(id), true);
+  assert.equal(cashOrderOf(customer), undefined);
+
+  const photo = (wamid: string) => saveMessage({ customer, role: "customer", source: "customer", text: "[sent a photo]", wamid, media: { type: "image", file: "x", mime: "image/jpeg" } });
+  photo("t417-1"); // before the details: not a receipt
+  saveMessage({ customer, role: "business", source: "ai", text, wamid: "t417-2" });
+  assert.equal(sentAfterBankDetails(customer, 0), false);
+  photo("t417-3");
+  assert.equal(sentAfterBankDetails(customer, 0), true);
+});
+
+test("a yes with a word more still books, and two summaries in a row are one (Dec 2026: three orders lost)", async () => {
+  const { confirmedSummary, notInSummary, otherTotal, withoutToolJson, repeatedQuestion } = await import("../src/agent.ts");
+  const us = (text: string) => ({ role: "business" as const, text });
+  const them = (text: string) => ({ role: "customer" as const, text });
+  const one = (color: string, end = "") => us(`المنتج: طقم عربي رسمي\nاللون: ${color}\nالمقاس: 58\nالعدد: 1\nالاسم: عبدالعزيز\nالرقم: 0912727111\nالعنوان: مصراتة - جهانات\nالإجمالي: 485 دينار، والتوصيل مجاني\nالدفع: كاش عند الاستلام${end}`);
+  const two = [one("كحلي"), one("بني غامق", "\nالإجمالي الكل: 970 دينار، والتوصيل مجاني\nنثبّتلك الطلب استاذة؟")];
+  for (const yes of ["[answering our message «المنتج: طقم عربي رسمي اللون: بني غامق المقاس: 58»] تمام تبت الحجز", "تمام بالحوالة المصرفية", "تمام تحويل مصرفي", "نعم", "اوكي ثبت الطلب"])
+    assert.ok(confirmedSummary([...two, them(yes)]), yes);
+  for (const no of ["كم السعر", "الحجز كيف؟", "تحويل", "تمام بس نبي اللون الأسود", "لا"]) assert.ok(!confirmedSummary([...two, them(no)]), no);
+  const items = ["كحلي", "بني غامق"].map((color) => ({ product: "طقم عربي رسمي", color, size: "58", quantity: 1 }));
+  assert.deepEqual(notInSummary(items, [...two, them("تمام")]), []);
+  assert.deepEqual(otherTotal({ items, total: "970 دينار" }, [...two, them("تمام")]), []);
+  assert.equal(otherTotal({ items: [items[0]!], total: "300 دينار" }, [...two, them("تمام")]).length, 1);
+
+  assert.equal(withoutToolJson('{"reason":"الزبون شكر فقط.","silent":false}حاضر استاذ 😊'), "حاضر استاذ 😊");
+  // Asking to book again is fine later in the chat, not twice in a row.
+  assert.equal(repeatedQuestion("نحجزلك الكحلي؟", [us("نحجزلك الكحلي؟"), them("كم يوم؟"), us("يومين، شن المدينة؟"), them("طرابلس")]), undefined);
+  assert.ok(repeatedQuestion("نحجزلك الكحلي؟", [us("نحجزلك الكحلي؟"), them("كم يوم؟")]));
+});
+
+test("who is near booking gets a sooner reminder and a second one", async () => {
+  const { nearBooking } = await import("../src/followup.ts");
+  const us = (text: string) => ({ role: "business", text });
+  const them = (text: string) => ({ role: "customer", text });
+  assert.equal(nearBooking([them("بكم"), us("485 دينار")]), undefined);
+  assert.equal(nearBooking([them("85"), us("على وزنك يجيك مقاس 58 استاذ")]), "size");
+  assert.equal(nearBooking([them("محمد ٠٩١٥٠٧١٣٩٦")]), "details");
+  assert.equal(nearBooking([us("الاسم: محمد\nالإجمالي: 485 دينار\nنثبّتلك الطلب؟")]), "details");
+});
+
+test("the assistant doesn't let go at the first «نفكر», and does after the second or a clear no", async () => {
+  const { gaveUp } = await import("../src/agent.ts");
+  const us = (text: string) => ({ role: "business" as const, text });
+  const them = (text: string) => ({ role: "customer" as const, text });
+  const bye = "على راحتك استاذ، وقت ما تجهز ابعتلنا";
+  const price = [them("بكم"), us("485 دينار استاذ")];
+  assert.ok(gaveUp(bye, [...price, them("نفكر ونرد عليك")]));
+  assert.ok(gaveUp(bye, [...price, them("شكرا")]));
+  assert.ok(!gaveUp("باهي استاذ، نحجزهولك؟", [...price, them("نفكر")]));
+  assert.ok(!gaveUp(bye, [...price, them("نفكر"), us("نحجزلك مقاسك من توا؟"), them("لا بعدين")]));
+  assert.ok(!gaveUp(bye, [...price, them("لا شكراً")]));
+  assert.ok(!gaveUp(bye, [...price, them("ما نبيش")]));
+  assert.ok(!gaveUp(bye, [them("السلام عليكم"), us("وعليكم السلام"), them("شكرا")])); // no sale yet
+});
+
+test("a reminder never names a color the chat doesn't have", async () => {
+  const { newColor } = await import("../src/agent.ts");
+  const chat = [{ role: "business" as const, text: "[sent product photo: بني فاتح]" }, { role: "customer" as const, text: "بيج" }, { role: "business" as const, text: "نحجزهولك البيج 58؟" }];
+  assert.ok(newColor("البني 58 موجود استاذ، نحجزهولك؟", chat));
+  assert.ok(!newColor("البيج 58 جاهز باسمك استاذ", chat));
+  assert.ok(!newColor("مقاسك 58 موجود، نحجزهولك؟", chat));
+});

@@ -40,6 +40,8 @@ export type AgentDecision = (
   // kind: why it went to the team; "dont_know" ones are what the team can teach (see learning.ts).
   | { action: "handoff"; reason: string; messageToCustomer: string; silent?: boolean; kind?: HandoffKind }
   | { action: "order"; order: CollectedOrder; messageToCustomer: string }
+  // The customer wants to pay their saved cash order by bank transfer (only when context.cashOrder).
+  | { action: "transfer" }
   // Nothing to answer: the customer only acknowledged ("تمام", "شكرا") and nothing is open.
   | { action: "none"; reason: string }
 ) & { usage?: AiUsage };
@@ -92,11 +94,13 @@ const INSTRUCTIONS = `You are part of the sales team of our store, chatting with
 - Never use 👌, 🙏 or any hand sign: some customers find them religiously offensive. A 😊 now and then is enough; most messages need no emoji.
 - End almost every reply with ONE easy question that moves to the next step: the product's choices (color, size...) → name, phone and area → confirm. Never ask more than two things at once.
 - Assume the sale in a friendly way: "نحجزلك الفضي مقاس 58؟" is better than "هل تريد الطلب؟".
-- Convince first, then book. Asking for the name too early ("ابعتلي اسمك باش نحجزلك" while they're still looking) annoys customers. Ask for the name and phone only once they show they want it: they chose (color/model, and size if the product has sizes), asked how to order, or said yes, and have no open question or doubt left. While they're still asking or hesitating, answer and build value (the quality, the photos, free delivery, paying only after they see it) instead of asking for details. Offer to book at most once until they answer it; never end every message with "نحجزلك؟". When you ask for the details, ask softly, as an offer: "باهي استاذ كان حاب نجهزهالك، ابعتلي اسمك ورقمك".
+- You are here to SELL, not to answer questions. Be persistent, like a seller in his shop who doesn't let a customer leave without trying: every answer is followed, in the same message, by a push to the next step. Once they know the price and you know the color or the size (or they asked about delivery, payment or how long it takes), that push is the booking itself: "نحجزهولك الكحلي 58؟ والدفع لما يوصلك". They answered with another question instead? Answer it and ask to book again in other words ("نجهزهولك اليوم؟", "نثبتهولك باسمك؟"), with a new reason each time (the fabric, the cut, it's ready as a gift, free delivery, they pay only when it arrives).
+- Never end a chat yourself: no "على راحتك", "وقت ما تبي" or "تمام استاذ" alone while nothing is booked and they haven't clearly said no. A first hesitation ("نفكر", "نشوف", "غالي", "بعدين", "شويه", a "شكراً" right after the price) gets one warm try more: a reason, what it costs them to book now (nothing: they pay when it arrives), and the booking question. Only after a second one, or a clear no ("ما نبيش", "لا شكراً"), one kind line and stop.
+- Convince first, then book. Asking for the name too early ("ابعتلي اسمك باش نحجزلك" while they're still looking) annoys customers. Ask for the name and phone only once they show they want it: they chose (color/model, and size if the product has sizes), asked how to order, or said yes, and have no open question or doubt left. While they're still asking or hesitating, answer and build value (the quality, the photos, free delivery, paying only after they see it) instead of asking for details. Don't write the same booking sentence twice in a row: change the words and the reason. When you ask for the details, ask softly, as an offer: "باهي استاذ كان حاب نجهزهالك، ابعتلي اسمك ورقمك".
 - Size: a product whose knowledge document (or stock list) says it comes in one size (standard) has none: never ask a size for it and never use the size table for it (ask the weight only if its document says so), and give size "ستاندرد" in submit_order. For a product with sizes, if the customer doesn't know it, ask what the product's size guide needs (often weight and height). If there is no size guide, write their answers in the order notes, tell them naturally the team will confirm the right size, and keep going with the order.
 - Weight: before the order summary we always know the customer's weight. If they picked their size themselves, ask once, lightly, with the next detail you need (e.g. "وكم وزنك تقريباً استاذ؟ باش نتأكدو المقاس يجي عليك"). If the size guide gives another size for that weight, say kindly which one fits and let them choose; their choice wins. If the set is for someone else, ask that person's weight. Put the weight in submit_order's weight_kg and in the notes.
 - Price objection ("غالي", "في أرخص", "اعملي خصم"): stay warm and firm. Never offer, hint at or promise a discount, gift, free extra or "let me ask" about the price unless the knowledge says so, even if they push or haggle several times. Show the value in one or two short lines from the knowledge (what's included, quality, free delivery). If the price is fixed, say it kindly once (e.g. "السعر ثابت، والتوصيل مجاني لباب بيتك") and move on to the next choice.
-- "نفكر" / "نشوف" / "بعدين": no pressure. One helpful line (photos, size help) and leave the door open ("على راحتك، اي وقت تبي تحجز احنا هنا 😊").
+- "نفكر" / "نشوف" / "بعدين": the first time, try once more, warmly ("باهي استاذ، نحجزلك لونك ومقاسك من توا وما تدفع شي لين يوصلك، نثبتهولك؟"). The second time, one helpful line and leave the door open ("على راحتك، اي وقت تبي تحجز احنا هنا 😊").
 - Trust worries ("مضمون؟", "نخاف"): reassure only with facts from the knowledge (delivery to the door, payment options).
 - Don't repeat what you already said, and don't ask again for anything the customer already gave (a photo they sent can tell you the color).
 - Photos: when the customer asks about colors or models, or wants to see a product, send its photos with send_product_photos and add one short line. Write [photos] alone on its own line (between blank lines) where the photos should appear among your messages; without it they go just before your last message. Don't list the colors in text when photos exist. To show a product's colors, send ONE photo of each color (the first id of each line), never two of the same color and never just one color unless the customer asked for that one only. Don't send the same photos twice in one conversation unless the customer clearly asks to see them again (then only the ones they ask for, e.g. one color), and never invent photo ids.
@@ -132,7 +136,7 @@ const INSTRUCTIONS = `You are part of the sales team of our store, chatting with
 Only in these cases (the kind in brackets); anything else you answer yourself, and a handoff for anything else is refused:
 - the customer asks for a discount on MORE than 3 pieces (4 or more, of any products together, counted from what they said they want in this chat), or a wholesale price to resell (discount). A quantity alone is not a reason: take an order for 3 or 5 sets like any other;
 - a discount asked for 3 pieces or fewer (or no number said) is never a case for the team, however often they ask: answer it yourself, kindly and firmly, that the price is final, with what it includes (free delivery to their door, pay on delivery), and carry on with the sale («والله استاذ السعر نهائي، والتوصيل مجاني لباب بيتك والدفع عند الاستلام نكمّلك الطلب؟»). A product on sale (marked ON SALE in the stock list) is already at a reduced price: say so («هو أصلاً عليه تنزيلات 20%»), no extra discount. Never promise, hint at or invent a discount or offer;
-- a problem with an order already confirmed or delivered: cancel, change, defect, missing piece, wrong size, late (order_problem; see "Where is my order"). Questions about trying on or returns are answered from the knowledge: there are no returns, the customer tries it on while the courier is there;
+- a problem with an order already confirmed or delivered: cancel, change, defect, missing piece, wrong size, late (order_problem; see "Where is my order"). Only paying a cash order by bank transfer instead is not one when you have the tool pay_order_by_transfer: call it; Questions about trying on or returns are answered from the knowledge: there are no returns, the customer tries it on while the courier is there;
 - the customer says they transferred the money, or sends a receipt (payment);
 - the customer is outside Libya (abroad);
 - the customer clearly asks to talk to a person (wants_person);
@@ -263,6 +267,18 @@ const HANDOFF_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   },
 };
 
+// Offered only while the customer has a saved cash order that hasn't gone to Darb (context.cashOrder).
+const TRANSFER_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "pay_order_by_transfer",
+    description:
+      "The customer's saved order is cash on delivery and they now say they want to pay it by bank transfer instead («مش كاش، تحويل», «بندفع تحويل», «ابعتلي رقم الحساب»). It changes the order and sends them the updated order with our bank details: write nothing yourself. Not for a question about the ways to pay (answer it), not for a bank card alone (we don't take cards: offer transfer or cash), and not when they say they already transferred or send a receipt (handoff_to_human).",
+    strict: true,
+    parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+  },
+};
+
 const NO_REPLY_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   type: "function",
   function: {
@@ -291,6 +307,7 @@ type CustomerContext = {
   location?: string;
   sentPhotos?: string[];
   chatProducts?: { fur: boolean; set: boolean };
+  cashOrder?: number;
 };
 
 // So customers don't all get the same template: each one gets one of 3 wordings, the same for the whole chat
@@ -487,7 +504,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       reasoning: { effort: config.openai.reasoningEffort },
       input,
       // Silence is a first-round choice only: on a rewrite the model sees its own draft and thinks it already answered.
-      tools: [...(handoffRefused ? [] : [HANDOFF_TOOL]), ORDER_TOOL, ...(rejected || restyled || silenceRefused ? [] : [NO_REPLY_TOOL]), ...(knownPhotos.size ? [PHOTOS_TOOL] : [])].map(
+      tools: [...(handoffRefused ? [] : [HANDOFF_TOOL]), ORDER_TOOL, ...(context.cashOrder ? [TRANSFER_TOOL] : []), ...(rejected || restyled || silenceRefused ? [] : [NO_REPLY_TOOL]), ...(knownPhotos.size ? [PHOTOS_TOOL] : [])].map(
         responseTool,
       ),
       // Once photos are queued, the next step is the text that goes with them.
@@ -532,6 +549,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
     }
 
     const decision = readDecision(message);
+    if (decision.action === "transfer") return { ...decision, usage };
     if (decision.action === "order" && !summaryAnswered(history)) {
       // No order before the customer has seen its summary and answered it: the model sends the summary now
       // (and if it still doesn't, our own summary goes), never "تم الحجز".
@@ -594,11 +612,11 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
     }
     // They said yes to the summary («اوكي») and the reply asks them to confirm again: he had wanted two sets, 970 دينار,
     // didn't answer the second time, and the order was never saved (Dec 2026).
-    if (decision.action === "reply" && !summaryYesRefused && round < 4 && confirmedSummary(history) && !bookedBefore(history, context.background) && asksAgain(decision.text)) {
+    if (decision.action === "reply" && !summaryYesRefused && round < 4 && confirmedSummary(history) && !bookedBefore(history, context.background) && (asksAgain(decision.text) || !refusedOrder)) {
       summaryYesRefused = true;
       input.push(...outputItems(response, toolResults), {
         role: "developer",
-        content: "NOT sent: they already confirmed the order summary (their short yes answers our «نثبّتلك الطلب؟»). Don't ask again: call submit_order now with the summary's details.",
+        content: "NOT sent: they already confirmed the order summary (their short yes answers our «نثبّتلك الطلب؟»). Don't ask again, don't send the summary again, and don't send only the bank details: call submit_order now with the summary's details (every piece, the total for all; payment transfer if they said so, the bank details then go with the booking).",
       });
       continue;
     }
@@ -622,11 +640,12 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
         ...priceProblems(decision.text, history),
         ...(bare ? [bare] : []),
         ...(lacks ? [lacks] : []),
+        ...(!bookedBefore(history, context.background) && gaveUp(decision.text, history) ? [DONT_LET_GO] : []),
         ...(miscounted ? [miscounted] : []),
         ...(summaryNoPlace(decision.text) ? ["NOT sent: the summary has no address, the customer never said where they live. Don't send a summary now: ask for the city and the area in one short message («ووين بالزبط؟ المدينة والمنطقة ولو تقدر ابعتلنا اللوكيشن يسهّل عالمندوب»). If they did say it in this chat, add the «العنوان» line."] : []),
         ...(SUMMARY.test(decision.text) && profileName(decision.text.match(/الاسم\s*:\s*([^\n]+)/)?.[1], history, context) ? [PROFILE_NAME] : []),
         ...(again
-          ? [`You already asked «${again}؟» in this chat and they didn't answer it. Keep the rest, but end with a different easy question that moves the sale on: their weight if we don't know it («قولي وزنك تقريباً ونقولك مقاسك؟»), or a choice between two colors in stock («تميل للكحلي ولا الأسود؟»). If they asked something, answer it first.`]
+          ? [`You already asked «${again}؟» in this chat and they didn't answer it. Keep the rest, but end with a different easy question that moves the sale on: their weight if we don't know it («قولي وزنك تقريباً ونقولك مقاسك؟»), a choice between two colors in stock («تميل للكحلي ولا الأسود؟»), or, once you know the color or the size, the booking itself («نحجزهولك؟ والدفع لما يوصلك»). If they asked something, answer it first.`]
           : []),
       ];
       if (style.length && !restyled && round < 4) {
@@ -716,12 +735,19 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
   return { ...handoff("AI kept calling tools without answering"), usage };
 }
 
+const COLOR_WORDS = ["اسود", "ابيض", "بيج", "كريمي", "فضي", "رصاصي", "بني", "كحلي", "زيتي", "عنابي", "سماوي", "ازرق", "عسلي", "رمادي", "كموني"];
+export function newColor(text: string, history: ChatTurn[]): boolean {
+  const colors = (t: string) => COLOR_WORDS.filter((c) => new RegExp(`(?<!\\p{L})(?:[وب]?ال|[وب]|لل)?${c}(?!\\p{L})`, "u").test(letters(t)));
+  const said = new Set(history.filter((t) => !/^\[sent product photo/.test(t.text)).flatMap((t) => colors(t.text)));
+  return colors(text).some((c) => !said.has(c));
+}
+
 // One gentle message to a customer who went quiet after our last reply (see followup.ts).
 // text is undefined when a follow-up would be pushy or pointless. The AI first says where the chat stands
 // (a free-text "SKIP" was not reliable), and only a customer who was still choosing gets a message.
 export async function writeFollowUp(
   history: ChatTurn[],
-  context: CustomerContext & { silentHours: number; variant?: "A" | "B" },
+  context: CustomerContext & { silentHours: number; variant?: "A" | "B"; near?: "details" | "size"; second?: boolean },
 ): Promise<{ text?: string; stage?: string; usage: AiUsage }> {
   const messages = chatMessages(history, context);
   messages.push({
@@ -736,6 +762,19 @@ First, "stage": where the chat stands, judged by the customer's LAST message and
 - "with_team": they have an order, or the chat was handed to the team;
 - "nothing_asked": our last message didn't ask them anything.
 Then "message": only for "choosing" (otherwise empty). Follow the follow-up part («رسالة المتابعة») of the product's own document if it has one, else the one of the "how we talk" document. Pick up exactly where it stopped (e.g. the color or size they were choosing, or one helpful line); never ask about a choice that never came up. End with one easy question. No pressure, no fake urgency, no discount or anything not in the knowledge; don't repeat the price or the photos; don't greet again or apologize for writing. Same style and dialect rules as all your messages (the words to avoid too).${
+      context.near === "details"
+        ? `
+They were one step from booking (they gave their name or phone, or got the order summary). Close it: name what they chose and ask for the one thing left. Summary not answered: "الكحلي 58 جاهز باسمك استاذ، نثبّتلك الطلب؟ والدفع لما يوصلك". A detail missing: ask only for it.`
+        : context.near === "size"
+          ? `
+They know their size: name it with their color if they chose one, and ask to book it: "مقاسك 58 موجود استاذ، نحجزهولك؟ والدفع لما يوصلك".`
+          : ""
+    }${
+      context.second
+        ? `
+This is the second and last reminder: a different reason and different words from the first one (it's in the chat), shorter.`
+        : ""
+    }${
       context.variant === "B"
         ? `
 This message also reassures, then asks to book: "التوصيل مجاني والدفع عند الاستلام" and "نحجزلك؟", fitted to where it stopped. E.g. after the price or the color question: "شن رأيك استاذ؟ التوصيل مجاني والدفع عند الاستلام، نحجزلك؟ 😊"; after the size question: "لقيت مقاسك استاذ؟ قولي وزنك ونختارلك والتوصيل مجاني والدفع عند الاستلام"; while giving their details: "نكمّلو الحجز استاذ؟ ناقصنا بس الاسم والعنوان". Not "لقيت اللون اللي يعجبك؟" alone. When the product's own document has a follow-up line, use its reason to want the product instead of the delivery line, and its question.`
@@ -755,7 +794,9 @@ This message also reassures, then asks to book: "التوصيل مجاني وا�
   addUsage(usage, completion, startedAt);
   try {
     const answer = JSON.parse(completion.choices[0]?.message?.content ?? "{}") as { stage?: string; message?: string };
-    const text = answer.message && freeDelivery(answer.message.trim());
+    const written = answer.message && freeDelivery(answer.message.trim());
+    // The reminder names what they chose: a color that never came up in the chat is a slip («البني 58» for بيج).
+    const text = written && context.near && newColor(written, history) ? "طلبك جاهز نثبتوه استاذ، نحجزهولك؟ والدفع لما يوصلك" : written;
     return answer.stage === "choosing" && text ? { text, stage: answer.stage, usage } : { stage: answer.stage, usage };
   } catch {
     return { usage };
@@ -1104,10 +1145,19 @@ export function summaryAnswered(history: ChatTurn[]): boolean {
 // The same letters however they're written: «أسود» / «اسود» / «الأسود», «كحلى» / «كحلي».
 const letters = (t: string) => t.replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
 
+// The last summary; two sent one after the other (one per piece) are read together: only the second counted, so «تمام
+// ثبت الحجز» on 970 دينار never saved and the summaries were sent again (Dec 2026).
+function lastSummaries(history: ChatTurn[]): string[] {
+  const end = history.findLastIndex((t) => t.role === "business" && SUMMARY.test(t.text));
+  let start = end;
+  while (start > 0 && history[start - 1]!.role === "business" && SUMMARY.test(history[start - 1]!.text)) start--;
+  return end < 0 ? [] : history.slice(start, end + 1).map((t) => t.text);
+}
+
 // The order's colors and sizes that weren't in the summary the customer said yes to: he confirmed a summary with no
 // color, the model filled in «بيج», he had asked for black (#394, Dec 2026).
 export function notInSummary(items: OrderItem[], history: ChatTurn[]): string[] {
-  const summary = letters(history.findLast((t) => t.role === "business" && SUMMARY.test(t.text))?.text ?? "");
+  const summary = letters(lastSummaries(history).join("\n"));
   if (!summary) return [];
   return items.flatMap((i) => {
     const color = letters(String(i.color ?? "")).trim();
@@ -1144,10 +1194,15 @@ const summaryCount = (text: string) => lineNumber(text, /العدد\s*:\s*(\d+)/
 // The order's total (or its count, without a total) isn't the one in the summary the customer said yes to: he wanted two furs, the summary
 // said 670 دينار, and one was saved for 335 (#418, Dec 2026).
 export function otherTotal(order: Pick<CollectedOrder, "items" | "total">, history: ChatTurn[]): string[] {
-  const summary = history.findLast((t) => t.role === "business" && SUMMARY.test(t.text))?.text ?? "";
+  const summaries = lastSummaries(history);
+  const summary = summaries.at(-1) ?? "";
   const total = Number(letters(order.total).replace(/(\d)[,٬](?=\d{3})/g, "$1").match(/\d+/)?.[0]) || undefined;
   const count = order.items.reduce((n, i) => n + (Number(i.quantity) || 1), 0);
   const said = { total: summaryTotal(summary), count: summaryCount(summary) };
+  if (summaries.length > 1 && total) {
+    const totals = summaries.flatMap((s) => [...letters(s).replace(/(\d)[,٬](?=\d{3})/g, "$1").matchAll(/الاجمالي[^\d\n]*(\d+)/g)].map((m) => Number(m[1])));
+    if (total === Math.max(...totals) || total === summaries.reduce((n, s) => n + (summaryTotal(s) ?? 0), 0)) return [];
+  }
   // The same total is the same order: the model often wrote «العدد: 1» over two colors with the price of both.
   if (total && said.total ? total === said.total : !said.count || count === said.count) return [];
   return [
@@ -1306,6 +1361,13 @@ const SYRIAN_HIS: [RegExp, string][] = ["سعر", "قماش", "جودت", "لو�
 const ACCOUNT = /LY\s?\d(?:[\s-]?\d){20,24}/gi;
 // Our account number: the one in the knowledge documents.
 const ourAccount = () => loadKnowledge().match(/LY\d{23}/)?.[0];
+// The bank details message, word for word from the knowledge (its quoted lines around the account number).
+export function bankDetails(knowledge = loadKnowledge()): string | undefined {
+  return knowledge
+    .match(/(?:^[ \t]*>.*(?:\r?\n|$))+/gm)
+    ?.map((block) => block.replace(/^[ \t]*>[ \t]?/gm, "").trim())
+    .find((block) => /LY\d{23}/.test(block));
+}
 const wrongAccount = (text: string) => {
   const ours = ourAccount();
   return Boolean(ours) && [...text.matchAll(ACCOUNT)].some((m) => m[0].replace(/[\s-]/g, "").toUpperCase() !== ours);
@@ -1359,10 +1421,13 @@ export function barePrice(text: string, history: ChatTurn[]): string | undefined
 // again after «غالي». They saw it and didn't answer it: 33 of the first 48 of the Dec 2026 ad stopped right there.
 const questionsOf = (text: string) =>
   [...text.matchAll(/[^؟?.!،\n👌😊🙏]+(?=[؟?])/gu)].map((m) => m[0].replace(/(?<!\p{L})(?:استاذة?|استاذي)(?!\p{L})/gu, "").replace(/[^\p{L}\p{N} ]/gu, "").replace(/\s+/g, " ").trim()).filter((q) => q.length > 5);
+const BOOK_ASK = /نحجز|نجه?ز|نثب/;
 export function repeatedQuestion(text: string, history: ChatTurn[]): string | undefined {
   const before = new Set(history.filter((t) => t.role === "business").slice(-12).flatMap((t) => questionsOf(t.text)));
+  // Asking to book is how a seller closes: it may come back later in the chat, not twice in a row.
+  const last = new Set(questionsOf(lastOurs(history)));
   // The summary's «نثبّتلك الطلب؟» is asked again after a change, rightly.
-  return SUMMARY.test(text) ? undefined : questionsOf(text).find((q) => before.has(q));
+  return SUMMARY.test(text) ? undefined : questionsOf(text).find((q) => (BOOK_ASK.test(q) ? last : before).has(q));
 }
 
 // The price never goes alone: "free delivery, cash on delivery" with it, the reassurance our team chose
@@ -1428,11 +1493,19 @@ function asksForPhotos(history: ChatTurn[]): boolean {
 // Our last message is the order summary asking to confirm, and the customer only said yes.
 const SUMMARY_ASK = /(?:نثب?ت|نأكد|نؤكد|نحجز)[^\n]{0,20}(?:الطلب|الحجز)|تأكد(?:لي)? الطلب/;
 const YES_WORDS = /^(?:تم+|نعم|اي+|إي+|ايوه|ايه|أيوه|اوكي?|ok|okay|باهي|تمام|اكيد|أكيد|ثبت|ثبته|ثبتها|ثبتو|اكد|أكد|موافق|خلاص|هيا|يلا|ماشي|حاضر|صح|اه|آه|ان شاء الله|انشاءالله|انشالله|بارك الله فيك|[ ,.،!👍🙏👌✅❤️]+)+$/i;
+// «تمام ثبت الحجز», «تمام بالحوالة المصرفية»: a yes that also names the booking or the way to pay. Three such orders got
+// the bank details or the summary again, and were never saved (Dec 2026).
+const YES_AND = /(?<!\p{L})(?:(?:ال)?حجز|(?:ال)?طلب|(?:ب|بال|ال|حق)?(?:حوال[ةه]|تحويل)|(?:ال)?مصرفي[ةه]?|(?:ال)?كاش|عند الاستلام|استاذ|خوي)(?!\p{L})/gu;
+const saysYes = (text: string) => {
+  const own = text.replace(/^\[answering [^«\]]*«[\s\S]*?»\]\s*/, "").trim().replace(/\s+/g, " ").replace(/[أإ]ن (?=شاء)/g, "ان ").replace(/(?<!\p{L})تبت(?!\p{L})/gu, "ثبت");
+  const rest = own.replace(YES_AND, " ").replace(/\s+/g, " ").trim();
+  return YES_WORDS.test(own) || (rest !== "" && YES_WORDS.test(rest));
+};
 export function confirmedSummary(history: ChatTurn[]): boolean {
   const lastOurs = history.findLastIndex((t) => t.role === "business");
   if (lastOurs < 0 || !SUMMARY_ASK.test(history[lastOurs]!.text.replace(/[ً-ْ]/g, ""))) return false;
   const theirs = history.slice(lastOurs + 1).filter((t) => t.role === "customer");
-  return theirs.length > 0 && theirs.every((t) => YES_WORDS.test(t.text.trim().replace(/\s+/g, " ").replace(/[أإ]ن (?=شاء)/g, "ان ")));
+  return theirs.length > 0 && theirs.every((t) => saysYes(t.text));
 }
 // Asking to confirm once more, without a changed summary.
 export const asksAgain = (text: string) => !SUMMARY.test(text) && (SUMMARY_ASK.test(text.replace(/[ً-ْ]/g, "")) || /(?:نثب?ت|نأكد|نؤكد)(?:ه|ها|لك|هولك|هالك)?\s*(?:استاذة?)?\s*[؟?]/.test(text.replace(/[ً-ْ]/g, "")));
@@ -1449,6 +1522,25 @@ export function goesOn(theirs: string, ourLast: string): boolean {
   return GO_ON.test(theirs.replace(/^\[answering our message «[\s\S]*?»\]\s*/, "").trim()) && SELLING.test(ourLast) && !FAREWELL.test(ourLast);
 }
 const lastOurs = (history: ChatTurn[]) => history[history.findLastIndex((t) => t.role === "business")]?.text ?? "";
+
+// Letting the customer go at the first «نفكر»: 40% of the Dec 2026 ad's customers were asked to book, 70% in November.
+// One warm try first; after a second hesitation, a clear no or a booking, we let go.
+const LETS_GO = /على راحتك|وقت ما (?:تحب|تبي|تجهز|تختار|يناسبك)|متى ما (?:تحب|تبي|تجهز)|خ[وذ]ذ? وقتك/;
+const HESITATES = /نفكر|انفكر|نشوف|انشوف|نشاور|نتشاور|بعدين|نرجعلك|نرد عليك|نختار|غال[يىه]|المرتب|الراتب|نجهز|(?<!\p{L})(?:شكرا|مشكور|تسلم|بارك الله|ربي يفتح|ان شاء الله)/u;
+const SAYS_NO = /ما ?نبي|منبي|مانبي|ما ?نريد|لا[، ]*شكرا|خلاص لا|الغي|ما ?يناسبني|توقف|لا ترسل/;
+export function gaveUp(text: string, history: ChatTurn[]): boolean {
+  if (!LETS_GO.test(text)) return false;
+  const own = (t: ChatTurn) => letters(t.text.replace(/\[[^\]]*\]/g, " "));
+  const lastUs = history.findLastIndex((t) => t.role === "business");
+  const theirs = history.filter((t) => t.role === "customer");
+  const now = history.slice(lastUs + 1).filter((t) => t.role === "customer");
+  if (!now.length || theirs.some((t) => SAYS_NO.test(own(t)))) return false;
+  const earlier = theirs.slice(0, -now.length);
+  // Only in the middle of a sale (we gave a price or a size), and only the first time.
+  return history.some((t) => t.role === "business" && /دينار|يجيك/.test(t.text)) && !earlier.some((t) => HESITATES.test(own(t))) && !history.some((t) => t.role === "business" && LETS_GO.test(t.text));
+}
+const DONT_LET_GO =
+  "You let the customer go at their first hesitation («على راحتك»، «وقت ما تجهز»). Try once more, warmly, in 1-2 short lines without those words: one reason they'd want it, that booking costs nothing now (they pay when it arrives), and end with the booking question with what they chose («باهي استاذ، نحجزلك الكحلي 58 من توا وما تدفع شي لين يوصلك، نثبتهولك؟»); if we don't know the color or the size yet, ask for their weight instead of naming one. No false hurry, no discount.";
 
 function answersUs(history: ChatTurn[]): boolean {
   const lastOurs = history.findLastIndex((t) => t.role === "business");
@@ -1482,6 +1574,8 @@ function readDecision(message: OpenAI.Chat.Completions.ChatCompletionMessage | u
   if (!message) {
     return handoff("AI returned no answer");
   }
+
+  if (message.tool_calls?.some((call) => call.type === "function" && call.function.name === "pay_order_by_transfer")) return { action: "transfer" };
 
   const noReplyCall = message.tool_calls?.find(
     (call) => call.type === "function" && call.function.name === "no_reply_needed",
@@ -1556,12 +1650,16 @@ function readDecision(message: OpenAI.Chat.Completions.ChatCompletionMessage | u
     }
   }
 
-  const text = message.content?.trim();
+  // Its tool arguments written into the message: «{"reason":"الزبون شكر فقط…","silent":false}حاضر استاذ» went to two customers.
+  const text = withoutToolJson(message.content ?? "");
+  if (!text && message.content?.trim() && !message.refusal) return { action: "none", reason: message.content.trim().slice(0, 200) };
   if (message.refusal || !text) {
     return handoff(message.refusal ? `AI refused: ${message.refusal}` : EMPTY);
   }
   return { action: "reply", text, photos: [] };
 }
+
+export const withoutToolJson = (text: string) => text.replace(/\{\s*"(?:reason|silent|kind|photo_ids|message_to_customer)"\s*:[^{}]*\}/g, "").trim();
 
 // Before a reply goes out, a second look checks it against the knowledge: the AI rarely doubts its own draft,
 // so a separate call scores it. A reply it rejects is rewritten once with its notes; it never stops a reply alone.

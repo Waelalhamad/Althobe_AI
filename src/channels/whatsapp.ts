@@ -4,7 +4,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { config } from "../config.js";
-import { addressGaps, checkPhoto, decideReply, freeDelivery, goesOn, MAP_LINK, type ChatTurn, type CollectedOrder } from "../agent.js";
+import { addressGaps, bankDetails, checkPhoto, decideReply, freeDelivery, goesOn, MAP_LINK, type ChatTurn, type CollectedOrder } from "../agent.js";
 import { listCatalog, photoLabel, publicPhotoUrl } from "../catalog.js";
 import { downloadWhatsAppMedia, fileAsDataUrl, saveFile, transcribe } from "../media.js";
 import {
@@ -27,6 +27,8 @@ import {
   saveOrder,
   setOrderStatus,
   findSameOrder,
+  cashOrderOf,
+  payByTransfer,
   updateOrderLocation,
   getSetting,
   setSetting,
@@ -43,7 +45,7 @@ import { isMetaCustomer, metaSendImage, metaSendText, metaTyping } from "./meta.
 import { noteHandoff } from "../learning.js";
 import { customerNamed, markedFirst, missingStock, photoStock, soldFromReturns } from "../stock.js";
 import { trackingNote } from "../darbTrack.js";
-import { setShipmentLocation } from "../darb.js";
+import { loadOrder, setShipmentLocation } from "../darb.js";
 import { autoConfirmGaps } from "../autoConfirm.js";
 
 // Darb's statuses in the team's words (Telegram).
@@ -653,6 +655,7 @@ async function respond(customer: string) {
       location: lastLocation(customer),
       sentPhotos: sentPhotoNames(customer),
       chatProducts: chatProducts(customer),
+      cashOrder: cashOrderOf(customer),
       background: [
         customerBackground(customer),
         earlierInChat(customer),
@@ -716,6 +719,8 @@ async function respond(customer: string) {
       }
       for (const part of afterPhotos) await sendPart(part);
       log(key, decision.photos.length ? `replied with ${decision.photos.length} photo(s)` : "replied");
+    } else if (decision.action === "transfer") {
+      await changeToTransfer(customer);
     } else if (decision.action === "order") {
       // The customer confirmed: save the order, thank them, and let the team confirm it.
       // Customers often write the number in Arabic digits (٠٩٢…): store it in 0-9. "Same number" answers come
@@ -728,6 +733,11 @@ async function respond(customer: string) {
         return;
       }
       const same = findSameOrder(customer, decision.order.items, Date.now() - 7 * 24 * 60 * 60 * 1000);
+      // The same order again, now by transfer: the payment changes (not «تم الحجز» over a cash order).
+      if (same && decision.order.payment === "transfer" && cashOrderOf(customer) === same) {
+        await changeToTransfer(customer);
+        return;
+      }
       if (same) {
         // Already saved: don't record it twice or stop the AI again. A new map location is the usual reason:
         // locationForOpenOrder already checked with Darb whether the order could still change and told the team,
@@ -781,7 +791,10 @@ async function respond(customer: string) {
         notifyOrder(id, customer, decision.order, false, "✅ تأكد تلقائياً (كامل والمقاس على الوزن). ابعتوه لدرب.");
         return;
       }
-      const text = decision.messageToCustomer || DEFAULT_ORDER_MESSAGE;
+      // Paying by transfer: the account number goes with the booking, unless they have it already.
+      const details = decision.order.payment === "transfer" && !gotBankDetails(customer) ? bankDetails() : undefined;
+      const booked = decision.messageToCustomer || DEFAULT_ORDER_MESSAGE;
+      const text = details && !/LY\d{23}/.test(booked) ? `${booked}\n${details}` : booked;
       const wamid = await sendText(customer, text);
       saveMessage({ customer, role: "business", source: "ai", text, wamid });
       pauseAi(customer, `AI order #${id}: waiting for the team to confirm`);
@@ -890,6 +903,34 @@ async function locationNote(customer: string): Promise<string | undefined> {
   if (o.result === "on_way")
     return `${about} The order is already on its way with Darb Assabil's courier, so the location can't be changed now. Tell them kindly it's on its way and we can't change the location now, and that the team was told and will follow up with the courier. Don't say it was updated.`;
   return `${about} We couldn't check yet whether it can still change, and nothing was changed. Tell them you got it and the team will check and confirm. Don't say it was updated.`;
+}
+
+const gotBankDetails = (customer: string) =>
+  (db.prepare("SELECT text FROM messages WHERE customer = ? AND role = 'business' AND created_at > ?").all(customer, Date.now() - 3 * 24 * 60 * 60 * 1000) as { text: string }[])
+    .some((m) => /LY\d{23}/.test(m.text.replace(/[\s-]/g, "")));
+
+// «مش كاش، تحويل» after the order was confirmed: the order changes and they get it again with our bank details at once.
+// He had got «نعدّلها لك», the account number 8 hours later, and the order stayed cash (#417, Dec 2026).
+async function changeToTransfer(customer: string) {
+  const id = cashOrderOf(customer);
+  const details = bankDetails();
+  if (!id || !details || !payByTransfer(id)) {
+    const reason = "الزبون بدو يدفع تحويل بدل الكاش، وما قدرنا نعدّل الطلب لحالنا (انبعت لدرب أو تغيّر). عدّلوه وابعتولو بيانات الحساب.";
+    saveMessage({ customer, role: "business", source: "ai", text: DEFAULT_HANDOFF_MESSAGE, wamid: await sendText(customer, DEFAULT_HANDOFF_MESSAGE) });
+    pauseAi(customer, `AI handoff: ${reason}`);
+    notifyHandoff(customer, reason);
+    return;
+  }
+  const o = loadOrder(id)!;
+  const recent = db.prepare("SELECT text FROM messages WHERE customer = ? AND role = 'business' ORDER BY id DESC LIMIT 10").all(customer) as { text: string }[];
+  const sir = recent.some((m) => /استاذة/.test(m.text)) ? "استاذة" : "استاذ";
+  const text = transferConfirmation({ ...o, items: JSON.parse(o.items) as CollectedOrder["items"], payment: "transfer" }, details, sir);
+  log(`wa:${customer}`, `order #${id} changed from cash to bank transfer`);
+  saveMessage({ customer, role: "business", source: "ai", text, wamid: await sendText(customer, text) });
+  notify(
+    "order",
+    `💳 <b>طلب #${id} صار تحويل مصرفي</b> بدل الكاش: ${esc(customerLabel(customer))}\nالمبلغ: ${esc(o.total)}. بعتنالو بيانات الحساب. لا تبعتوه لدرب قبل ما تتأكدو إن المبلغ وصل.\n${dashboardLink(`/inbox/${customer}`, "فتح المحادثة")}`,
+  );
 }
 
 // The catalog photos this chat already got ("[sent product photo: بيج]"): they go once per chat.
@@ -1161,9 +1202,16 @@ export function orderConfirmation(o: CollectedOrder, sir = "استاذ"): string
     place && `التوصيل: ${place}`,
     o.total.trim() && `الإجمالي: ${freeDelivery(o.total.trim())}${/توصيل/.test(o.total) ? "" : "، والتوصيل مجاني"}`,
     `الدفع: ${PAYMENT_LABEL[o.payment ?? "cash"]}`,
+    o.payment !== "transfer" && `وكان تحب تدفع بتحويل مصرفي، قوللنا ${sir}`,
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+// The same order after they chose the transfer, with the bank details.
+export function transferConfirmation(o: CollectedOrder, details: string, sir = "استاذ"): string {
+  const [, ...order] = orderConfirmation({ ...o, payment: "transfer" }, sir).split("\n");
+  return [`تم تعديل طلبك ${sir} 😊`, ...order, details.replace(/استاذ(?!ة)/g, sir)].join("\n");
 }
 
 function describe(m: WaMessage): string {

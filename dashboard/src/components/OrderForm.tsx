@@ -25,6 +25,7 @@ function confirmation(o: OrderInput, exchange = false): string {
     // Not on an exchange: there the amount may be the delivery itself.
     o.total.trim() && `الإجمالي: ${o.total.trim()}${exchange || /توصيل/.test(o.total) ? "" : "، والتوصيل مجاني"}`,
     o.payment && `الدفع: ${PAYMENT_LABEL[o.payment]}`,
+    !exchange && o.payment === "cash" && "وكان تحب تدفع بتحويل مصرفي، قوللنا استاذ",
   ]
     .filter(Boolean)
     .join("\n");

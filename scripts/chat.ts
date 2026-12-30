@@ -19,6 +19,7 @@ while (true) {
 
   history.push({ role: "customer", text });
   const decision = await decideReply(history);
+  if (decision.action === "transfer") continue; // only offered with context.cashOrder
 
   if (decision.action === "reply") {
     if (decision.photos.length) console.log(`AI → sends photos: ${decision.photos.join(", ")}`);

@@ -1,6 +1,8 @@
 // Automatic follow-up: one gentle message to a WhatsApp customer who went quiet after the AI's last reply.
 // Research and our own chats say the first follow-up brings most of the extra replies and more becomes pushy
-// (docs/sales-research.md), so a customer gets one follow-up in 21 days (1270 a week brought 18 orders), only:
+// (docs/sales-research.md), so a customer gets one follow-up in 21 days (1270 a week brought 18 orders). Those near
+// booking (nearBooking) get it sooner when it's only their yes or a detail that is missing, and a second one hours later
+// (the owner, Dec 2026: the assistant must insist more). Only:
 // - when the AI may answer this customer (AI replies on, test numbers, not paused by the team);
 // - inside working hours (the supervisor's) and WhatsApp's 24-hour window;
 // - when the customer hasn't said it's too expensive or not now ("غالي", "بعد المرتب", "نفكر");
@@ -66,7 +68,26 @@ export function saveFollowUpSettings(patch: Record<string, unknown>): FollowUpSe
   return next;
 }
 
-type Candidate = { customer: string; afterId: number; customerAt: number; ourAt: number };
+type Candidate = { customer: string; afterId: number; customerAt: number; ourAt: number; near?: Near; second?: boolean };
+
+// How close to booking they stopped: "details" (gave a phone, or got the order summary), "size" (we told them their size).
+type Near = "details" | "size";
+const SOON = 30 * MINUTE;
+const SECOND_AFTER = 5 * HOUR;
+export function nearBooking(rows: { role: string; text: string }[]): Near | undefined {
+  const ours = rows.filter((r) => r.role === "business").map((r) => r.text);
+  const theirs = rows.filter((r) => r.role === "customer").map((r) => r.text.replace(/\[[^\]]*\]/g, " ").replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)));
+  if (ours.some((t) => /الاسم\s*:/.test(t) && /الإجمالي\s*:/.test(t)) || theirs.some((t) => /(?<!\d)0?9[1-5]\d{7}(?!\d)/.test(t.replace(/[\s-]/g, "")))) return "details";
+  if (ours.some((t) => /يجيك\s*(?:مقاس\s*)?\d{2}/.test(t))) return "size";
+  return undefined;
+}
+function nearOf(customer: string): Near | undefined {
+  // An open or recent order: nothing left to close.
+  if (db.prepare("SELECT 1 FROM orders WHERE customer = ? AND created_at > ?").get(customer, Date.now() - 7 * 24 * HOUR)) return undefined;
+  return nearBooking(
+    db.prepare("SELECT role, text FROM messages WHERE customer = ? AND history = 0 AND created_at > ? ORDER BY id").all(customer, Date.now() - 48 * HOUR) as { role: string; text: string }[],
+  );
+}
 
 // The customer said the price is too high or it isn't the time: a reminder only pushes.
 const NOT_NOW =
@@ -82,7 +103,7 @@ function saidNotNow(customer: string): boolean {
 // Chats where our last live message is the AI's, old enough, and the customer wrote within the window.
 function candidates(s: FollowUpSettings): Candidate[] {
   const now = Date.now();
-  return db
+  const rows = db
     .prepare(
       `SELECT m.customer,
          (SELECT MAX(id) FROM messages WHERE customer = m.customer AND role = 'customer' AND history = 0) AS afterId,
@@ -94,17 +115,19 @@ function candidates(s: FollowUpSettings): Candidate[] {
              GROUP BY customer) last ON last.id = m.id
        WHERE m.source = 'ai' AND m.created_at <= ? AND m.customer NOT LIKE 'cw:%'`,
     )
-    .all(now - WINDOW, now - s.afterMinutes * MINUTE)
-    .filter((r) => {
-      const c = r as Candidate;
-      return (
-        c.afterId &&
-        c.customerAt > now - WINDOW &&
-        !db.prepare("SELECT 1 FROM followups WHERE after_id = ?").get(c.afterId) &&
-        // One follow-up per customer in 21 days: someone back from a new ad for a new product is a new chat.
-        !db.prepare("SELECT 1 FROM followups WHERE customer = ? AND sent = 1 AND created_at > ?").get(c.customer, now - 21 * 24 * HOUR)
-      );
-    }) as Candidate[];
+    .all(now - WINDOW, now - Math.min(SOON, s.afterMinutes * MINUTE)) as unknown as Candidate[];
+  return rows.flatMap((c) => {
+    if (!c.afterId || c.customerAt <= now - WINDOW) return [];
+    // An order update sent in this chat (tracking.ts) or a skip closes this message; so does the second reminder.
+    const here = db.prepare("SELECT sent, text FROM followups WHERE after_id IN (?, ?)").all(c.afterId, -c.afterId) as { sent: number; text: string }[];
+    if (here.length > 1 || (here[0] && !here[0].sent)) return [];
+    // One follow-up per customer in 21 days: someone back from a new ad for a new product is a new chat.
+    const before = db.prepare("SELECT created_at AS at FROM followups WHERE customer = ? AND sent = 1 AND created_at > ? ORDER BY id DESC").all(c.customer, now - 21 * 24 * HOUR) as { at: number }[];
+    if (before.length > 1) return [];
+    const near = nearOf(c.customer);
+    if (before.length) return near && now - before[0]!.at >= SECOND_AFTER && now - c.ourAt >= (near === "details" ? SOON : s.afterMinutes * MINUTE) ? [{ ...c, near, second: true }] : [];
+    return now - c.ourAt >= (near === "details" ? Math.min(SOON, s.afterMinutes * MINUTE) : s.afterMinutes * MINUTE) ? [{ ...c, near }] : [];
+  });
 }
 
 let running = false;
@@ -118,9 +141,11 @@ export async function runFollowUps(): Promise<number> {
     for (const c of candidates(s)) {
       if (aiBlockedReason(c.customer) || isAiPaused(c.customer)) continue;
       const key = `wa:${c.customer}`;
+      // after_id is unique: the second reminder on the same message is kept under its negative.
+      const seen = db.prepare("SELECT 1 FROM followups WHERE after_id = ?").get(c.afterId) ? -c.afterId : c.afterId;
       if (saidNotNow(c.customer)) {
         // Recorded like a skip, so this message isn't looked at again (and no AI call is spent on it).
-        db.prepare("INSERT OR IGNORE INTO followups (customer, after_id, sent, text, created_at) VALUES (?, ?, 0, '', ?)").run(c.customer, c.afterId, Date.now());
+        db.prepare("INSERT OR IGNORE INTO followups (customer, after_id, sent, text, created_at) VALUES (?, ?, 0, '', ?)").run(c.customer, seen, Date.now());
         log(key, "follow-up skipped: the customer said it's expensive or not now");
         continue;
       }
@@ -132,11 +157,13 @@ export async function runFollowUps(): Promise<number> {
           background: customerBackground(c.customer),
           silentHours,
           variant,
+          near: c.near,
+          second: c.second,
         });
         recordAiCall({ customer: c.customer, channel: channelOf(c.customer), action: "followup", reason: text ? `sent (${variant})` : `skipped (${stage ?? "no answer"})`, usage });
         // Claim it first, so a crash or a second server never sends it twice.
         db.prepare("INSERT OR IGNORE INTO followups (customer, after_id, sent, text, created_at, variant) VALUES (?, ?, ?, ?, ?, ?)").run(
-          c.customer, c.afterId, text ? 1 : 0, text ?? "", Date.now(), variant,
+          c.customer, seen, text ? 1 : 0, text ?? "", Date.now(), variant,
         );
         if (!text) {
           log(key, `follow-up skipped: doesn't fit this chat (${stage ?? "no answer"})`);

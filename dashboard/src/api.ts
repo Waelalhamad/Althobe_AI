@@ -388,6 +388,8 @@ export type DarbPreview = {
   total: number;
   phone: string;
   lines: { title: string; quantity: number }[];
+  // The customer sent a photo or file after our bank details.
+  receipt: boolean;
   darbRef: string | null;
 };
 export type DarbShipment = { city: string; area: string; notes: string; total: number; payment?: Payment | "" };

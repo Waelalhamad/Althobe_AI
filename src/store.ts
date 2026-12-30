@@ -225,7 +225,7 @@ const insertAiCall = db.prepare(
 export function recordAiCall(call: {
   customer: string;
   channel: Channel;
-  action: "reply" | "handoff" | "order" | "none" | "error" | "followup" | "lesson" | "draft" | "photo";
+  action: "reply" | "handoff" | "order" | "transfer" | "none" | "error" | "followup" | "lesson" | "draft" | "photo";
   reason?: string;
   usage?: AiUsage;
 }) {
@@ -398,6 +398,36 @@ export function openOrderOf(customer: string, since: number): { id: number; stat
   return db
     .prepare("SELECT id, status, source, created_at AS createdAt FROM orders WHERE customer = ? AND status IN ('new', 'confirmed') AND created_at > ? ORDER BY id DESC LIMIT 1")
     .get(customer, since) as { id: number; status: string; source: string; createdAt: number } | undefined;
+}
+
+// The customer's one open cash order that hasn't gone to Darb: they can still pay it by transfer. None when there are
+// two (which one?) or for an exchange (its amount isn't a price).
+export function cashOrderOf(customer: string): number | undefined {
+  const rows = db
+    .prepare(
+      `SELECT id, payment, exchange_of FROM orders WHERE customer = ? AND status IN ('new', 'confirmed') AND darb_id IS NULL AND darb_ref IS NULL
+       AND created_at > ? ORDER BY id DESC LIMIT 2`,
+    )
+    .all(customer, Date.now() - 7 * 24 * 60 * 60 * 1000) as { id: number; payment: string; exchange_of: number | null }[];
+  return rows.length === 1 && rows[0]!.payment === "cash" && !rows[0]!.exchange_of ? rows[0]!.id : undefined;
+}
+
+// Cash to transfer; false when the order changed meanwhile (sent to Darb, cancelled).
+export function payByTransfer(id: number): boolean {
+  return (
+    db
+      .prepare("UPDATE orders SET payment = 'transfer', updated_at = ? WHERE id = ? AND payment = 'cash' AND status IN ('new', 'confirmed') AND darb_id IS NULL AND darb_ref IS NULL")
+      .run(Date.now(), id).changes > 0
+  );
+}
+
+// The customer sent a photo or a file after our bank details: maybe the receipt. The team still checks the money.
+export function sentAfterBankDetails(customer: string, since: number): boolean {
+  const rows = db
+    .prepare("SELECT role, text, media_type FROM messages WHERE customer = ? AND created_at > ? ORDER BY id ASC")
+    .all(customer, since) as { role: string; text: string; media_type: string | null }[];
+  const details = rows.findIndex((m) => m.role === "business" && /LY\d{20,}/.test(m.text.replace(/[\s-]/g, "")));
+  return details >= 0 && rows.slice(details + 1).some((m) => m.role === "customer" && (m.media_type === "image" || m.media_type === "document"));
 }
 
 // A map location the customer sent after ordering replaces the one in the order's address (or is added to it).

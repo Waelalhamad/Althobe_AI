@@ -178,6 +178,12 @@ export function DarbSend({ order, onClose, resend = false }: { order: Order; onC
               </p>
             )}
 
+            {s.payment === "transfer" && !preview.data.receipt && (
+              <p className="rounded-xl bg-warn/10 p-3 text-xs font-semibold text-warn">
+                ⚠️ ما في إيصال تحويل بالمحادثة. تأكدوا إنو الـ{s.total || "…"} دينار وصلت عالحساب قبل ما تبعتوه: المندوب رح يسلّم القطعة وما بيقبض شي.
+              </p>
+            )}
+
             <label className="flex flex-col gap-1">
               <span className="text-xs text-muted">العنوان والملاحظات للمندوب (بتنبعت لدرب السبيل)</span>
               <textarea value={s.notes} onChange={(e) => setS({ ...s, notes: e.target.value })} rows={3} className={inputClass} />

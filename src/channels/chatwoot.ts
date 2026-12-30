@@ -74,6 +74,7 @@ async function respond(accountId: number, conversationId: number) {
       usage: decision.usage,
     });
 
+    if (decision.action === "transfer") return; // never here: only offered with context.cashOrder
     if (decision.action === "none") {
       log(key, `nothing to answer: ${decision.reason || "the customer only acknowledged"}`);
     } else if (decision.action === "reply") {
