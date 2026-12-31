@@ -5,7 +5,7 @@ import { catalogForPrompt, listCatalog, photoLabel, type CatalogItem } from "./c
 import { fileAsDataUrl } from "./media.js";
 import { isHiddenPhoto, missingStock, offerPriceProblems, stockForPrompt } from "./stock.js";
 import { intlPhone } from "./darb.js";
-import { hasSizes, listStock, ONE_SIZE, SET_NAME, stockName, stockProductFor, type AiUsage, type OrderItem, type Payment } from "./store.js";
+import { hasSizes, isPaused, listStock, ONE_SIZE, onSaleName, pausedProducts, SET_NAME, stockName, stockProductFor, type AiUsage, type OrderItem, type Payment } from "./store.js";
 
 // Created on first use, so the server can start (e.g. in listen-only mode) before OPENAI_API_KEY is set.
 let client: OpenAI | undefined;
@@ -339,7 +339,7 @@ function chatMessages(history: ChatTurn[], context: CustomerContext): OpenAI.Cha
     {
       role: "developer",
       // The stock comes after the knowledge: it changes often, and what's before it stays cached.
-      content: `${INSTRUCTIONS}${catalogForPrompt((i) => isHiddenPhoto(i))}\n\n# Knowledge documents\n\n${loadKnowledge()}${stockForPrompt()}${aboutCustomer}`,
+      content: `${INSTRUCTIONS}${catalogForPrompt((i) => isHiddenPhoto(i), (p) => isPaused(p))}\n\n# Knowledge documents\n\n${loadKnowledge()}${stockForPrompt()}${aboutCustomer}`,
     },
     ...history.map((turn): OpenAI.Chat.Completions.ChatCompletionMessageParam => {
       if (turn.role === "business") return { role: "assistant", content: turn.text };
@@ -464,7 +464,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
   client ??= new OpenAI();
   const startedAt = Date.now();
   const usage = emptyUsage();
-  const knownPhotos = new Set(listCatalog().map((p) => p.id));
+  const knownPhotos = new Set(listCatalog().filter((p) => !isPaused(p.product)).map((p) => p.id));
   const photos: string[] = [];
   // Photos go once per chat: those sent before only again when the customer asks to see them (or names a color).
   // By the photo's label (with its model); chats from before Nov 2026 have the color name alone.
@@ -550,6 +550,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
 
     const decision = readDecision(message);
     if (decision.action === "transfer") return { ...decision, usage };
+    if (decision.action === "order") decision.order.items = decision.order.items.map((i) => ({ ...i, product: onSaleName(i.product) }));
     if (decision.action === "order" && !summaryAnswered(history)) {
       // No order before the customer has seen its summary and answered it: the model sends the summary now
       // (and if it still doesn't, our own summary goes), never "تم الحجز".
@@ -981,6 +982,7 @@ async function comparePhoto(image: string): Promise<{ note?: string; usage: AiUs
     const item = named && seen?.product !== named ? photos.find((p) => p.item.product === named && stockName(p.item.name) === stockName(a.color ?? ""))?.item ?? { product: named, name: "" } : seen;
     if (named && !item?.name) a.color = "";
     const color = (a.color || item?.name || "").replace(/^اللون\s*[:：]?\s*/, "").trim();
+    if (a.kind === "ours" && isPaused(item?.product)) return { note: `[photo check: our model «${item!.product}», which isn't on sale now]`, usage };
     if (a.kind === "ours") return { note: `[photo check: our current product${item?.product ? ` «${item.product}»` : ""}${color ? `, color ${color}` : ""}]`, usage };
     if (a.kind === "other_model") return { note: `[photo check: NOT one of our current products (${a.reason?.trim() || "a different model"}); we don't sell this model now]`, usage };
     if (a.kind === "unclear") return { note: "[photo check: can't tell the model]", usage };
@@ -1294,7 +1296,7 @@ const MAIN_SET = "طقم عربي ثلاث قطع";
 function unknownProduct(items: OrderItem[]): string[] {
   const rows = listStock();
   if (!rows.length) return [];
-  const names = [...new Set(rows.map((r) => r.product))];
+  const names = [...new Set(rows.map((r) => r.product))].filter((p) => !isPaused(p));
   return items.flatMap((i, n) =>
     i.product?.trim() && (SET_NAME.test(i.product) || /فرو/.test(i.product)) && !stockProductFor(i.product, rows)
       ? [`Item ${n + 1}'s product "${i.product}" isn't one product of the stock list. Write its exact name from the list (${names.join(" / ")}); if you don't know which one the customer means, ask them with the photos.`]
@@ -1302,10 +1304,20 @@ function unknownProduct(items: OrderItem[]): string[] {
   );
 }
 
+// A product that isn't on sale now is never booked by the assistant.
+export function pausedItems(items: OrderItem[]): string[] {
+  return items.flatMap((i, n) => {
+    const kept = i.product?.trim() ? (stockProductFor(i.product) ?? i.product) : undefined;
+    return isPaused(kept) ? [`Item ${n + 1} is «${kept}», which isn't on sale now. Tell them kindly, and offer what we sell now («On sale now») with its own price and colors.`] : [];
+  });
+}
+
 // An order the model wants to save but can't be: told back to it, so it asks the customer (see decideReply).
 function orderProblems(order: CollectedOrder, said?: { fur: boolean; set: boolean }): string[] {
   return [
-    ...wrongProduct(order.items, said),
+    // With the fur paused, a fur customer buying the set we sell is right.
+    ...(pausedProducts().some((p) => /فرو/.test(p)) ? [] : wrongProduct(order.items, said)),
+    ...pausedItems(order.items),
     ...unknownProduct(order.items),
     ...(libyanMobile(order.phone) ? [] : [`The phone "${order.phone}" is not a full Libyan mobile number (10 digits starting 091-095, or +218).`]),
     ...order.items.flatMap((i, n) => [
@@ -1411,10 +1423,11 @@ export const selfCorrects = (text: string) => SELF_CORRECTION.test(text) || REPE
 const thinksAloud = (text: string) => SELF_CORRECTION.test(text);
 
 // The dearer set's price said the first time as a number alone: it goes with one reason it's worth it.
-const WORTH = /ياباني|جاكيت|شتوي|كيس قماش/;
+const WORTH = /ياباني|جاكيت|شتوي|كيس قماش|جيوب|جيبين|عملي/;
 export function barePrice(text: string, history: ChatTurn[]): string | undefined {
-  if (!/485|٤٨٥/.test(text) || WORTH.test(text) || SUMMARY.test(text) || history.some((t) => t.role === "business" && /485|٤٨٥/.test(t.text))) return undefined;
-  return "It gives 485 as a bare number. Add ONE short reason right after it, from the product's document (e.g. «قماش تويوبو ياباني شتوي وسديري بقصة جاكيت»), then the free delivery and cash on delivery, then the question. Keep it to 2-3 short lines.";
+  const price = text.match(/(?<!\d)(?:485|400)(?!\d)|٤٨٥|٤٠٠/)?.[0];
+  if (!price || WORTH.test(text) || SUMMARY.test(text) || history.some((t) => t.role === "business" && t.text.includes(price))) return undefined;
+  return "It gives the price as a bare number. Add ONE short reason right after it, from the product's document (e.g. «قماش تويوبو ياباني وقصة بياقة جاكيت»), then the free delivery and cash on delivery, then the question. Keep it to 2-3 short lines.";
 }
 
 // The question we end with, already asked word for word: «شن اللون اللي عجبك؟» after the photos, again after the price,
@@ -1434,7 +1447,7 @@ export function repeatedQuestion(text: string, history: ChatTurn[]): string | un
 // (not "try it before you pay", which brings orders that come back). A customer from the ad who didn't ask
 // the price gets the product and photos first: those buy more (7.8% against 4.4%, Oct 2026).
 // The set's price only: another product's delivery terms may differ, so its price is left as the knowledge says.
-const PRICE = /[34]85|٣٨٥|٤٨٥/; // the main set and «طقم عربي رسمي»
+const PRICE = /[34]85|٣٨٥|٤٨٥|(?<!\d)400(?!\d)|٤٠٠/; // the main set, «طقم عربي رسمي» and «طقم السفاري»
 const PRICE_ASK = /(?<!\p{L})(?:ب?كم|ب?كام|ب?قداش|قديش|السعر|سعر\S*|بسعر|ثمن\S*|الثمن)(?!\p{L})|price|how much/iu;
 const CASH_ON_DELIVERY = /الاستلام|عند الوصول|تحويل/;
 

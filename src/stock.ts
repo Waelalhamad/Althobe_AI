@@ -1,5 +1,5 @@
 // Stock for the AI and the team: what is left per color and size, so nobody sells what we don't have.
-import { hasSizes, SET_NAME, stockProductFor, listClearance, listProductDetails, listSales, listStock, returningStock, saleText, sellableStock, stockName, stockRowFor, whenStockRunsOut, type OrderItem, type StockRow } from "./store.js";
+import { hasSizes, isPaused, pausedProducts, SET_NAME, stockProductFor, listClearance, listProductDetails, listSales, listStock, returningStock, saleText, sellableStock, stockName, stockRowFor, whenStockRunsOut, type OrderItem, type StockRow } from "./store.js";
 import { esc, notify } from "./telegram.js";
 
 // Telegram: a color/size just ran out.
@@ -13,7 +13,8 @@ const FEW_LEFT = 3;
 
 // What the team wrote about each product on the stock page (fabric, material…), above the knowledge documents.
 function detailsForPrompt(): string {
-  const all = listProductDetails();
+  const paused = pausedProducts();
+  const all = listProductDetails().filter((d) => !isPaused(d.product, paused));
   if (!all.length) return "";
   return `
 
@@ -25,11 +26,24 @@ ${all.map((d) => `## ${d.product}\n${d.details}`).join("\n\n")}`;
 // The prompt section: per product, each color with the sizes still available, after the team's product details.
 // Empty when neither is kept.
 export function stockForPrompt(): string {
-  return detailsForPrompt() + stockTable();
+  return detailsForPrompt() + stockTable() + pausedNote();
+}
+
+// The paused products by name only: a customer who asks for one hears about what we sell now.
+function pausedNote(): string {
+  const paused = pausedProducts();
+  if (!paused.length) return "";
+  const now = [...new Set(listStock().map((r) => r.product))].filter((p) => !isPaused(p, paused));
+  return `
+
+# On sale now
+We sell only: ${now.join(" / ") || "(nothing)"}. This is above everything else here. ${now.length === 1 ? `«الطقم», «الثوب», «بكم؟», an ad with no words: always this product, so never ask which product they mean.` : ""}
+Not on sale now: ${paused.join(" / ")}. Never offer them, never give their price or say they are sold out, and don't bring them up. A customer who asks for one by name, or whose old ad or photo shows one: say in one short line that this model isn't on sale right now («هالموديل موقفينه توا استاذ»), then show what we sell now with its photos, and carry on. Our earlier messages in this chat may be about one of them (its name, photos, price or colors): those no longer count; never continue that sale at its old price. A question about an order they already made is answered as usual.`;
 }
 
 function stockTable(): string {
-  const rows = sellableStock();
+  const paused = pausedProducts();
+  const rows = sellableStock().filter((r) => !isPaused(r.product, paused));
   if (!rows.length) return "";
   const products = new Map<string, Map<string, StockRow[]>>();
   for (const r of rows) {
@@ -184,6 +198,7 @@ export function isHiddenPhoto(photo: { product?: string; name: string }, rows = 
 // product is kept in stock but not this color.
 export function photoStock(photo: { product?: string; name: string }, rows = listStock()): "shown" | "hidden" | "absent" {
   const product = photo.product?.trim() ? rows.find((r) => stockName(r.product) === stockName(photo.product!))?.product : undefined;
+  if (isPaused(product ?? photo.product)) return "absent";
   if (!product) return "shown";
   const cells = rows.filter((r) => r.product === product && stockName(r.color) === stockName(photo.name));
   if (!cells.length) return "absent";

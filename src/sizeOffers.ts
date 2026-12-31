@@ -6,7 +6,7 @@
 // its own photos. Nothing here sends anything until the team switches an offer on.
 import crypto from "node:crypto";
 import { config } from "./config.js";
-import { db, hasSizes, isAiPaused, listStock, pauseAi, saveMessage, sellableStock, stockName, type StockRow } from "./store.js";
+import { isPaused, db, hasSizes, isAiPaused, listStock, pauseAi, saveMessage, sellableStock, stockName, type StockRow } from "./store.js";
 import { customerWords, statedWeight, westernDigits } from "./campaignSignals.js";
 import { dataPath, saveFile } from "./media.js";
 import { addBackgroundNote, onBeforeReply, replyLater, sendImage, sendText } from "./channels/whatsapp.js";
@@ -238,6 +238,7 @@ export function offerButtonComponent(template: string): Record<string, unknown> 
 
 // The model is in stock in this size right now (not hidden). A one-size product (the fur) only needs the color.
 export function modelAvailable(m: OfferModel, size: string, rows: StockRow[]): boolean {
+  if (isPaused(m.product)) return false;
   const cells = rows.filter((r) => stockName(r.product) === stockName(m.product) && stockName(r.color) === stockName(m.color));
   const sized = hasSizes(m.product, rows);
   return cells.some((c) => !c.hidden && c.quantity > 0 && (!sized || stockName(c.size) === stockName(size)));

@@ -116,8 +116,8 @@ export function publicPhotoUrl(item: CatalogItem): string {
 }
 
 // The list the AI sees, so it knows which photos exist and what each shows.
-export function catalogForPrompt(hidden: (item: CatalogItem) => boolean = () => false): string {
-  const items = listCatalog();
+export function catalogForPrompt(hidden: (item: CatalogItem) => boolean = () => false, paused: (product: string | undefined) => boolean = () => false): string {
+  const items = listCatalog().filter((i) => !paused(i.product));
   if (!items.length) return "(No product photos uploaded yet. You cannot send photos.)";
   // Grouped by product, so the AI sends the photos of the product the customer asks about.
   const groups = new Map<string, CatalogItem[]>();

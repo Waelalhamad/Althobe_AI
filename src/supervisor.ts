@@ -10,7 +10,7 @@ import { config } from "./config.js";
 import { loadKnowledge } from "./knowledge.js";
 import { isHiddenPhoto, stockForPrompt } from "./stock.js";
 import { catalogForPrompt } from "./catalog.js";
-import { db, getSetting, setSetting } from "./store.js";
+import { isPaused, db, getSetting, setSetting } from "./store.js";
 import { log } from "./scheduler.js";
 import { costUsd, localDay, localDayStart, totals } from "./dashboard/queries.js";
 import { maybeSendDailySheet } from "./ordersSheet.js";
@@ -412,7 +412,7 @@ let client: OpenAI | undefined;
 
 function supervisorPrompt(): string {
   const s = supervisorSettings();
-  return `${SUPERVISOR.replace("{WORK}", `${s.workStart}:00 to ${s.workEnd}:00 Libya time`)}\n\n# Product photos${catalogForPrompt((i) => isHiddenPhoto(i))}\n\n# Knowledge documents\n\n${loadKnowledge()}${stockForPrompt()}`;
+  return `${SUPERVISOR.replace("{WORK}", `${s.workStart}:00 to ${s.workEnd}:00 Libya time`)}\n\n# Product photos${catalogForPrompt((i) => isHiddenPhoto(i), (p) => isPaused(p))}\n\n# Knowledge documents\n\n${loadKnowledge()}${stockForPrompt()}`;
 }
 
 type Row = { id: number; role: string; source: string; text: string; created_at: number; history: number };

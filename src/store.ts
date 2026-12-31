@@ -871,6 +871,35 @@ export function stockProductFor(name: string | undefined, rows = listStock()): s
   );
 }
 
+// Products not on sale for now (setting "paused_products", a JSON list of names): the assistant doesn't see, price or
+// offer them, so an ad for one product isn't mixed with the others. Their stock, orders and photos stay as they are for
+// the team. (The owner, Dec 2026: one product at a time.)
+export function pausedProducts(): string[] {
+  try {
+    const list = JSON.parse(getSetting("paused_products") || "[]") as unknown;
+    return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}
+export function setPausedProducts(products: string[]) {
+  setSetting("paused_products", JSON.stringify([...new Set(products)]));
+}
+export const isPaused = (product: string | undefined, paused = pausedProducts()) =>
+  Boolean(product?.trim()) && paused.some((p) => stockName(p) === stockName(product!));
+
+// What an order item's name means while products are paused: the bare set («الطقم العربي», or no name) is the one set on
+// sale, not the paused main set. A paused product named as itself stays, and is refused (see orderProblems).
+export function onSaleName(name: string | undefined, rows = listStock()): string {
+  const paused = pausedProducts();
+  const own = name?.trim() ?? "";
+  if (!paused.length || (own && !SET_NAME.test(own))) return own;
+  const sets = [...new Set(rows.map((r) => r.product))].filter((p) => SET_NAME.test(p) && !isPaused(p, paused));
+  const means = stockProductFor(own, rows);
+  const main = stockProductFor("", rows);
+  return sets.length === 1 && (!means || (isPaused(means, paused) && means === main)) ? sets[0]! : own;
+}
+
 // Does this product come in sizes? The set (and an item with no product) does; another product only if its stock
 // has real sizes. A product that isn't the set and isn't kept in stock: one size.
 export function hasSizes(product: string | undefined, rows = listStock()): boolean {

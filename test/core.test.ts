@@ -509,3 +509,32 @@ test("a reminder never names a color the chat doesn't have", async () => {
   assert.ok(!newColor("البيج 58 جاهز باسمك استاذ", chat));
   assert.ok(!newColor("مقاسك 58 موجود، نحجزهولك؟", chat));
 });
+
+test("paused products: gone from the prompt and refused in an order; the bare set name is the one on sale", async () => {
+  const { setProductStock, setPausedProducts, onSaleName, listStock, deleteProductStock } = await import("../src/store.ts");
+  const { stockForPrompt, photoStock, missingStock } = await import("../src/stock.ts");
+  const { pausedItems, barePrice, priceProblems } = await import("../src/agent.ts");
+  const had = [...new Set(listStock().map((r) => r.product))];
+  setProductStock("طقم عربي ثلاث قطع", [{ color: "بني", size: "58", quantity: 5 }]);
+  setProductStock("طقم عربي رسمي", [{ color: "بيج", size: "58", quantity: 5 }]);
+  setProductStock("طقم السفاري", [{ color: "بني", size: "58", quantity: 1 }]);
+  assert.equal(onSaleName("طقم عربي"), "طقم عربي"); // nothing paused: as before
+  setPausedProducts([...had, "طقم عربي ثلاث قطع", "طقم عربي رسمي"].filter((p) => p !== "طقم السفاري"));
+  const text = stockForPrompt();
+  assert.match(text, /We sell only: طقم السفاري\./);
+  assert.match(text, /طقم السفاري:\n- بني: available in 58/);
+  assert.doesNotMatch(text, /طقم عربي رسمي:\n/);
+  for (const name of ["", "طقم عربي 3 قطع", "الثوب العربي", "السفاري", "طقم سفاري"]) assert.match(onSaleName(name) || "x", name.includes("سفاري") ? /سفاري/ : /^طقم السفاري$/, name);
+  assert.equal(onSaleName("طقم عربي رسمي"), "طقم عربي رسمي");
+  assert.equal(pausedItems([{ product: "طقم عربي رسمي", color: "بيج", size: "58", quantity: 1 }]).length, 1);
+  assert.equal(pausedItems([{ product: "طقم السفاري", color: "بني", size: "58", quantity: 1 }]).length, 0);
+  // Its own stock is checked, not the paused set's 5.
+  assert.equal(missingStock([{ product: onSaleName("طقم عربي"), color: "بني", size: "58", quantity: 2 }]).length, 1);
+  assert.equal(photoStock({ product: "طقم عربي رسمي", name: "بيج" }), "absent");
+  assert.equal(photoStock({ product: "طقم السفاري", name: "بني" }), "shown");
+  assert.ok(barePrice("400 دينار استاذ، والتوصيل مجاني", []));
+  assert.equal(barePrice("400 دينار استاذ، قماش ياباني", []), undefined);
+  assert.ok(priceProblems("400 دينار استاذ", [{ role: "customer", text: "بكم" }]).length > 0);
+  setPausedProducts([]);
+  for (const p of ["طقم عربي ثلاث قطع", "طقم عربي رسمي", "طقم السفاري"]) if (!had.includes(p)) deleteProductStock(p);
+});
