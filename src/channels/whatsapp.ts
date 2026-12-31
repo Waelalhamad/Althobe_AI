@@ -205,7 +205,9 @@ export function handleWhatsAppWebhook(payload: WebhookPayload) {
 function onCustomerMessage(message: WaMessage) {
   const customer = message.from ?? message.from_user_id;
   if (!customer) return;
-  if (message.type === "unsupported") return;
+  // "system" is WhatsApp's own notice (a changed number), not the customer writing: the assistant answered two with
+  // «تفضل استاذ، شن نبيتو؟» (Dec 2026).
+  if (message.type === "unsupported" || message.type === "system") return;
   for (const fn of textListeners) fn(customer, describe(message));
   receiveCustomerMessage({
     customer,
@@ -389,7 +391,7 @@ function onHistoryChunk(chunk: HistoryChunk) {
     const customer = thread.id;
     if (!customer) continue;
     for (const message of thread.messages ?? []) {
-      if (message.type === "reaction" || message.type === "unsupported" || message.type === "revoke") continue;
+      if (message.type === "reaction" || message.type === "unsupported" || message.type === "system" || message.type === "revoke") continue;
       // The customer's own messages have from = their number; anything else was sent by the business.
       const fromCustomer = (message.from ?? message.from_user_id) === customer;
       messages.push({

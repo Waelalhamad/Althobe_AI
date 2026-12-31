@@ -573,3 +573,14 @@ test("one product is pushed, the others are sold to who asks; sets that share co
   setFocusProduct("");
   for (const p of names) if (!had.includes(p)) deleteProductStock(p);
 });
+
+test("an answer to a question goes on with the sale", async () => {
+  const { deadEnd } = await import("../src/agent.ts");
+  const them = (text: string) => ({ role: "customer" as const, text });
+  const us = (text: string) => ({ role: "business" as const, text });
+  assert.ok(deadEnd("اي نعم، التوصيل مجاني لباب البيت 😊", [them("فيه توصل؟")]));
+  assert.ok(deadEnd("طرابلس يوم إلى يومين", [us("شن اللون؟"), them("كم يوم توصل")]));
+  assert.equal(deadEnd("اي نعم، التوصيل مجاني. شن اللون اللي عجبك؟", [them("فيه توصل؟")]), undefined);
+  assert.equal(deadEnd("الله يبارك فيك استاذ", [them("بارك الله فيك")]), undefined);
+  assert.equal(deadEnd("تمام استاذ، على راحتك", [them("لا شكرا، ما نبيش")]), undefined);
+});

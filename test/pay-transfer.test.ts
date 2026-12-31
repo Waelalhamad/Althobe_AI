@@ -62,3 +62,12 @@ test("the order changes, they get it back with the account number, and the chat 
   assert.equal(loadOrder(other)!.payment, "transfer");
   assert.equal((db.prepare("SELECT darb_ref FROM orders WHERE id = ?").get(other) as { darb_ref: string }).darb_ref, "SH9");
 });
+
+test("WhatsApp's own system notice isn't a customer message", async () => {
+  const customer = "218910000077";
+  handleWhatsAppWebhook({
+    entry: [{ changes: [{ field: "messages", value: { metadata: { phone_number_id: "111" }, contacts: [{ wa_id: customer }], messages: [{ id: "in.sys", from: customer, timestamp: String(Math.floor(Date.now() / 1000)), type: "system", system: { body: "changed number" } }] } }] }],
+  } as never);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM messages WHERE customer = ?").get(customer) as { n: number }).n, 0);
+});

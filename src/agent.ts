@@ -636,6 +636,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       const bare = barePrice(decision.text, history);
       const lacks = summaryLacks(decision.text);
       const fabric = repeatedFabric(decision.text, history);
+      const stops = bookedBefore(history, context.background) || photos.length ? undefined : deadEnd(decision.text, history);
       const miscounted = summaryMiscount(decision.text, history);
       const style = [
         ...styleProblems(decision.text),
@@ -644,6 +645,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
         ...(fabric ? [fabric] : []),
         ...(lacks ? [lacks] : []),
         ...(!bookedBefore(history, context.background) && gaveUp(decision.text, history) ? [DONT_LET_GO] : []),
+        ...(stops ? [stops] : []),
         ...(miscounted ? [miscounted] : []),
         ...(summaryNoPlace(decision.text) ? ["NOT sent: the summary has no address, the customer never said where they live. Don't send a summary now: ask for the city and the area in one short message («ووين بالزبط؟ المدينة والمنطقة ولو تقدر ابعتلنا اللوكيشن يسهّل عالمندوب»). If they did say it in this chat, add the «العنوان» line."] : []),
         ...(SUMMARY.test(decision.text) && profileName(decision.text.match(/الاسم\s*:\s*([^\n]+)/)?.[1], history, context) ? [PROFILE_NAME] : []),
@@ -1583,6 +1585,15 @@ export function gaveUp(text: string, history: ChatTurn[]): boolean {
   // Only in the middle of a sale (we gave a price or a size), and only the first time.
   return history.some((t) => t.role === "business" && /دينار|يجيك/.test(t.text)) && !earlier.some((t) => HESITATES.test(own(t))) && !history.some((t) => t.role === "business" && LETS_GO.test(t.text));
 }
+// A question answered and nothing after it: «فيه توصل؟» got «اي نعم، التوصيل مجاني» and the sale stopped there (Dec 2026).
+export function deadEnd(text: string, history: ChatTurn[]): string | undefined {
+  if (/[?؟]/.test(text) || LETS_GO.test(text) || SUMMARY.test(text) || ACCOUNT_LINE.test(text)) return undefined;
+  const now = history.slice(history.findLastIndex((t) => t.role === "business") + 1).filter((t) => t.role === "customer").map((t) => letters(t.text.replace(/\[[^\]]*\]/g, " ")));
+  if (!now.some((t) => ASKS.test(t)) || now.some((t) => SAYS_NO.test(t))) return undefined;
+  return "It answers and stops there. Keep the answer, then end with ONE easy question that moves the sale on: which color, their weight, or, once those are known, the booking («نحجزهولك؟»). If they may not know the product yet, show it with its photos.";
+}
+const ACCOUNT_LINE = /LY\d{20,}/;
+const ASKS = /[?؟]|(?<!\p{L})(?:كم|بكم|وين|كيف|شن|شني|شنو|متى|امتى|هل|فيه|في|عندكم|توصل|يوصل|نقدر|ممكن|علاش)(?!\p{L})/u;
 const DONT_LET_GO =
   "You let the customer go at their first hesitation («على راحتك»، «وقت ما تجهز»). Try once more, warmly, in 1-2 short lines without those words: one reason they'd want it, that booking costs nothing now (they pay when it arrives), and end with the booking question with what they chose («باهي استاذ، نحجزلك الكحلي 58 من توا وما تدفع شي لين يوصلك، نثبتهولك؟»); if we don't know the color or the size yet, ask for their weight instead of naming one. No false hurry, no discount.";
 
