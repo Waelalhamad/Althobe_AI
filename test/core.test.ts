@@ -538,3 +538,38 @@ test("paused products: gone from the prompt and refused in an order; the bare se
   setPausedProducts([]);
   for (const p of ["طقم عربي ثلاث قطع", "طقم عربي رسمي", "طقم السفاري"]) if (!had.includes(p)) deleteProductStock(p);
 });
+
+test("one product is pushed, the others are sold to who asks; sets that share colors aren't mixed up", async () => {
+  const { setProductStock, setFocusProduct, onSaleName, deleteProductStock, listStock } = await import("../src/store.ts");
+  const { stockForPrompt } = await import("../src/stock.ts");
+  const { otherProduct, orderSummary, repeatedFabric } = await import("../src/agent.ts");
+  const us = (text: string) => ({ role: "business" as const, text });
+  const them = (text: string) => ({ role: "customer" as const, text });
+  const had = [...new Set(listStock().map((r) => r.product))];
+  const names = ["طقم عربي ثلاث قطع", "طقم عربي رسمي", "طقم السفاري"];
+  for (const p of names) setProductStock(p, [{ color: "بني", size: "58", quantity: 5 }]);
+  setFocusProduct("طقم السفاري");
+  const text = stockForPrompt();
+  assert.match(text, /# The product we push now: طقم السفاري/);
+  assert.match(text, /طقم عربي رسمي:\n- بني: available in 58/); // still for sale
+  assert.doesNotMatch(text, /Colors in more than one product \(where/);
+  assert.equal(onSaleName(""), "طقم السفاري");
+  assert.equal(onSaleName("طقم عربي رسمي"), "طقم عربي رسمي");
+  const item = (product: string) => [{ product, color: "بني", size: "58", quantity: 1 }];
+  const said = (product: string) => [us(`المنتج: ${product}\nاللون: بني\nالمقاس: 58\nالعدد: 1\nالاسم: سالم\nالرقم: 0912345678\nالعنوان: طرابلس\nالإجمالي: 400 دينار\nنثبّتلك الطلب استاذ؟`), them("نعم")];
+  assert.equal(otherProduct(item("طقم السفاري"), said("طقم السفاري")).length, 0);
+  assert.equal(otherProduct(item("طقم عربي رسمي"), said("طقم السفاري")).length, 1);
+  assert.equal(otherProduct(item("طقم عربي"), said("طقم السفاري")).length, 1);
+  assert.equal(otherProduct(item("طقم عربي رسمي"), said("طقم عربي رسمي")).length, 0);
+  const order = { name: "سالم", phone: "0912345678", city: "طرابلس", address: "تاجوراء", total: "400 دينار", notes: "" };
+  assert.match(orderSummary({ ...order, items: item("") }), /المنتج: طقم السفاري/);
+  assert.match(orderSummary({ ...order, items: item("طقم عربي ثلاث قطع") }), /المنتج: طقم عربي ثلاث قطع/);
+
+  const chat = [them("بكم"), us("400 دينار، قماش ياباني"), them("كم يوم توصل؟")];
+  assert.ok(repeatedFabric("يومين استاذ، وقماشه ياباني، نحجزلك؟", chat));
+  assert.equal(repeatedFabric("يومين استاذ، نحجزلك؟", chat), undefined);
+  assert.equal(repeatedFabric("قماشه ياباني استاذ", [...chat.slice(0, 2), them("شن القماش؟")]), undefined);
+  assert.equal(repeatedFabric("400 دينار، قماش ياباني", [them("بكم")]), undefined);
+  setFocusProduct("");
+  for (const p of names) if (!had.includes(p)) deleteProductStock(p);
+});

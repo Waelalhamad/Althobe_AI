@@ -1,5 +1,5 @@
 // Stock for the AI and the team: what is left per color and size, so nobody sells what we don't have.
-import { hasSizes, isPaused, pausedProducts, SET_NAME, stockProductFor, listClearance, listProductDetails, listSales, listStock, returningStock, saleText, sellableStock, stockName, stockRowFor, whenStockRunsOut, type OrderItem, type StockRow } from "./store.js";
+import { focusProduct, hasSizes, isPaused, pausedProducts, SET_NAME, stockProductFor, listClearance, listProductDetails, listSales, listStock, returningStock, saleText, sellableStock, stockName, stockRowFor, whenStockRunsOut, type OrderItem, type StockRow } from "./store.js";
 import { esc, notify } from "./telegram.js";
 
 // Telegram: a color/size just ran out.
@@ -14,7 +14,8 @@ const FEW_LEFT = 3;
 // What the team wrote about each product on the stock page (fabric, material…), above the knowledge documents.
 function detailsForPrompt(): string {
   const paused = pausedProducts();
-  const all = listProductDetails().filter((d) => !isPaused(d.product, paused));
+  const focus = focusProduct();
+  const all = listProductDetails().filter((d) => !isPaused(d.product, paused)).sort((a, b) => Number(b.product === focus) - Number(a.product === focus));
   if (!all.length) return "";
   return `
 
@@ -26,7 +27,23 @@ ${all.map((d) => `## ${d.product}\n${d.details}`).join("\n\n")}`;
 // The prompt section: per product, each color with the sizes still available, after the team's product details.
 // Empty when neither is kept.
 export function stockForPrompt(): string {
-  return detailsForPrompt() + stockTable() + pausedNote();
+  return detailsForPrompt() + stockTable() + pausedNote() + focusNote();
+}
+
+// One product is advertised: it's what everybody is sold; the others only to who asks for them.
+function focusNote(): string {
+  const focus = focusProduct();
+  const paused = pausedProducts();
+  const others = [...new Set(listStock().map((r) => r.product))].filter((p) => p !== focus && !isPaused(p, paused));
+  if (!focus || !others.length) return "";
+  return `
+
+# The product we push now: ${focus}
+This is above every other rule here about which product to pitch, ask about or offer.
+- Every customer is offered «${focus}»: our ad, «الطقم», «الثوب», «بكم؟», «التفاصيل؟», a size or a weight, a message with no product. Never ask which product they mean.
+- The others (${others.join(" / ")}) are for sale too, but only to a customer who asks for one: by its name or words only it has («الرسمي», «الفروة», «المطرز», «وجهين», «اللي بـ385»), by a photo or an ad of it, or when this chat was already about it. Then sell it as gladly as any: its own price, photos, colors, document and stock, and keep to it. Don't turn them to «${focus}», and don't say it's stopped, even if we said so earlier in this chat.
+- Never bring the others up yourself, name them, list them or send their photos to a customer of «${focus}»: not for a color it lacks (offer its closest color), not for «غالي», not for «في غيره؟» asked in general (there: name in one line that we also have the formal set, the embroidered ones and the fur, and ask which they'd like to see). One exception: their size is bigger than any «${focus}» has; then offer the set that has it.
+- In submit_order and the summary write the product's exact name from the stock list («${focus}», «طقم عربي ثلاث قطع» for the 385 one…), never only «طقم عربي»: these sets share colors and sizes, and a wrong name ships the wrong set.`;
 }
 
 // The paused products by name only: a customer who asks for one hears about what we sell now.
@@ -46,7 +63,8 @@ function stockTable(): string {
   const rows = sellableStock().filter((r) => !isPaused(r.product, paused));
   if (!rows.length) return "";
   const products = new Map<string, Map<string, StockRow[]>>();
-  for (const r of rows) {
+  const first = focusProduct();
+  for (const r of [...rows].sort((a, b) => Number(b.product === first) - Number(a.product === first))) {
     const colors = products.get(r.product) ?? new Map<string, StockRow[]>();
     colors.set(r.color, [...(colors.get(r.color) ?? []), r]);
     products.set(r.product, colors);
@@ -69,7 +87,8 @@ function stockTable(): string {
   // Several products kept: a request that fits more than one ("طقم مطرز", "طقم سادة رصاصي 62") is narrowed by what is
   // really available, and shown with photos instead of asking "X or Y?" in words (the customer can't tell the
   // embroideries or the collars apart by name).
-  const several = products.size > 1;
+  const focus = focusProduct();
+  const several = products.size > 1 && !focus;
   // The same color in more than one product, with each one's sizes: the filter is written out, not left to the model
   // (it asked "وجهين ولا حادّة ولا مدوّرة؟" for a grey 62 only the two-face set has).
   const byColor = new Map<string, { name: string; where: string[] }>();
@@ -92,7 +111,7 @@ function stockTable(): string {
     const y = stockName(b);
     return x === y || x.includes(y) || y.includes(x);
   };
-  if (mainSet && hasSizes(mainSet, rows)) {
+  if (mainSet && !focus && hasSizes(mainSet, rows)) {
     for (const [color, cells] of products.get(mainSet) ?? []) {
       for (const cell of cells.filter((c) => c.quantity <= 0)) {
         const others = rows.filter(
@@ -184,7 +203,7 @@ This list is the truth about what we have, above anything the knowledge document
 - "HIDDEN" pieces below are in stock but not shown: never name them, list them, send their photo or offer them yourself, and they don't count when you say which colors a product comes in. Only when the customer names that exact color himself (in their words, not from our list) for that product: it's available in those sizes, carry on as usual (its photo may be sent then).`
       : ""
   }
-${sizeLines.length ? `Sizes in stock (any color):\n${sizeLines.join("\n")}\n` : ""}${colorLines.length ? `Colors in more than one product (where each is available, in which sizes):\n${colorLines.join("\n")}\n` : ""}${subLines.length ? `SOLD OUT IN THE MAIN SET, BUT ANOTHER SET HAS IT (never say «خلص» alone: in the same reply, one line that ours is finished in that size, then offer the set on the right as good news by its name, its price from the knowledge, what it is in a few words, and its photo of that color):\n${subLines.join("\n")}\n` : ""}${lines.join("\n")}${hiddenLines.length ? `\nHIDDEN (only for a customer who names the color himself):\n${hiddenLines.join("\n")}` : ""}`;
+${sizeLines.length ? `Sizes in stock (any color):\n${sizeLines.join("\n")}\n` : ""}${colorLines.length && !focus ? `Colors in more than one product (where each is available, in which sizes):\n${colorLines.join("\n")}\n` : ""}${subLines.length ? `SOLD OUT IN THE MAIN SET, BUT ANOTHER SET HAS IT (never say «خلص» alone: in the same reply, one line that ours is finished in that size, then offer the set on the right as good news by its name, its price from the knowledge, what it is in a few words, and its photo of that color):\n${subLines.join("\n")}\n` : ""}${lines.join("\n")}${hiddenLines.length ? `\nHIDDEN (only for a customer who names the color himself):\n${hiddenLines.join("\n")}` : ""}`;
 }
 
 // A photo of a color whose every piece is hidden: never sent unless the customer named that color.

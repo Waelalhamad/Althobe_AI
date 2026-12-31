@@ -5,7 +5,7 @@ import { catalogForPrompt, listCatalog, photoLabel, type CatalogItem } from "./c
 import { fileAsDataUrl } from "./media.js";
 import { isHiddenPhoto, missingStock, offerPriceProblems, stockForPrompt } from "./stock.js";
 import { intlPhone } from "./darb.js";
-import { hasSizes, isPaused, listStock, ONE_SIZE, onSaleName, pausedProducts, SET_NAME, stockName, stockProductFor, type AiUsage, type OrderItem, type Payment } from "./store.js";
+import { focusProduct, hasSizes, isPaused, listStock, ONE_SIZE, onSaleName, pausedProducts, SET_NAME, stockName, stockProductFor, type AiUsage, type OrderItem, type Payment } from "./store.js";
 
 // Created on first use, so the server can start (e.g. in listen-only mode) before OPENAI_API_KEY is set.
 let client: OpenAI | undefined;
@@ -94,7 +94,7 @@ const INSTRUCTIONS = `You are part of the sales team of our store, chatting with
 - Never use 👌, 🙏 or any hand sign: some customers find them religiously offensive. A 😊 now and then is enough; most messages need no emoji.
 - End almost every reply with ONE easy question that moves to the next step: the product's choices (color, size...) → name, phone and area → confirm. Never ask more than two things at once.
 - Assume the sale in a friendly way: "نحجزلك الفضي مقاس 58؟" is better than "هل تريد الطلب؟".
-- You are here to SELL, not to answer questions. Be persistent, like a seller in his shop who doesn't let a customer leave without trying: every answer is followed, in the same message, by a push to the next step. Once they know the price and you know the color or the size (or they asked about delivery, payment or how long it takes), that push is the booking itself: "نحجزهولك الكحلي 58؟ والدفع لما يوصلك". They answered with another question instead? Answer it and ask to book again in other words ("نجهزهولك اليوم؟", "نثبتهولك باسمك؟"), with a new reason each time (the fabric, the cut, it's ready as a gift, free delivery, they pay only when it arrives).
+- You are here to SELL, not to answer questions. Be persistent, like a seller in his shop who doesn't let a customer leave without trying: every answer is followed, in the same message, by a push to the next step. Once they know the price and you know the color or the size (or they asked about delivery, payment or how long it takes), that push is the booking itself: "نحجزهولك الكحلي 58؟ والدفع لما يوصلك". They answered with another question instead? Answer it and ask to book again in other words ("نجهزهولك اليوم؟", "نثبتهولك باسمك؟"), with a new reason each time (the cut, the pockets, free delivery, they pay only when it arrives), never a reason already said in this chat: the fabric is mentioned once at most, unless they ask about it. Often no reason is needed: a short answer and the booking question.
 - Never end a chat yourself: no "على راحتك", "وقت ما تبي" or "تمام استاذ" alone while nothing is booked and they haven't clearly said no. A first hesitation ("نفكر", "نشوف", "غالي", "بعدين", "شويه", a "شكراً" right after the price) gets one warm try more: a reason, what it costs them to book now (nothing: they pay when it arrives), and the booking question. Only after a second one, or a clear no ("ما نبيش", "لا شكراً"), one kind line and stop.
 - Convince first, then book. Asking for the name too early ("ابعتلي اسمك باش نحجزلك" while they're still looking) annoys customers. Ask for the name and phone only once they show they want it: they chose (color/model, and size if the product has sizes), asked how to order, or said yes, and have no open question or doubt left. While they're still asking or hesitating, answer and build value (the quality, the photos, free delivery, paying only after they see it) instead of asking for details. Don't write the same booking sentence twice in a row: change the words and the reason. When you ask for the details, ask softly, as an offer: "باهي استاذ كان حاب نجهزهالك، ابعتلي اسمك ورقمك".
 - Size: a product whose knowledge document (or stock list) says it comes in one size (standard) has none: never ask a size for it and never use the size table for it (ask the weight only if its document says so), and give size "ستاندرد" in submit_order. For a product with sizes, if the customer doesn't know it, ask what the product's size guide needs (often weight and height). If there is no size guide, write their answers in the order notes, tell them naturally the team will confirm the right size, and keep going with the order.
@@ -339,7 +339,7 @@ function chatMessages(history: ChatTurn[], context: CustomerContext): OpenAI.Cha
     {
       role: "developer",
       // The stock comes after the knowledge: it changes often, and what's before it stays cached.
-      content: `${INSTRUCTIONS}${catalogForPrompt((i) => isHiddenPhoto(i), (p) => isPaused(p))}\n\n# Knowledge documents\n\n${loadKnowledge()}${stockForPrompt()}${aboutCustomer}`,
+      content: `${INSTRUCTIONS}${catalogForPrompt((i) => isHiddenPhoto(i), (p) => isPaused(p), (p) => Boolean(p) && p === focusProduct())}\n\n# Knowledge documents\n\n${loadKnowledge()}${stockForPrompt()}${aboutCustomer}`,
     },
     ...history.map((turn): OpenAI.Chat.Completions.ChatCompletionMessageParam => {
       if (turn.role === "business") return { role: "assistant", content: turn.text };
@@ -570,7 +570,7 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
     if (decision.action === "order") {
       const order = withoutPlaceholders(withLocation(decision.order, history, context.location));
       const gone = missingStock(order.items);
-      const unseen = [...notInSummary(order.items, history), ...otherTotal(order, history)];
+      const unseen = [...notInSummary(order.items, history), ...otherTotal(order, history), ...otherProduct(order.items, history)];
       const problems = [
         ...unseen,
         ...(noPlace(order) ? ["The order has no city and no area: the customer never said where they live. Ask for it («ووين بالزبط؟ المدينة والمنطقة»)."] : []),
@@ -635,11 +635,13 @@ export async function decideReply(history: ChatTurn[], context: CustomerContext 
       const again = repeatedQuestion(decision.text, history);
       const bare = barePrice(decision.text, history);
       const lacks = summaryLacks(decision.text);
+      const fabric = repeatedFabric(decision.text, history);
       const miscounted = summaryMiscount(decision.text, history);
       const style = [
         ...styleProblems(decision.text),
         ...priceProblems(decision.text, history),
         ...(bare ? [bare] : []),
+        ...(fabric ? [fabric] : []),
         ...(lacks ? [lacks] : []),
         ...(!bookedBefore(history, context.background) && gaveUp(decision.text, history) ? [DONT_LET_GO] : []),
         ...(miscounted ? [miscounted] : []),
@@ -797,7 +799,8 @@ This message also reassures, then asks to book: "التوصيل مجاني وا�
     const answer = JSON.parse(completion.choices[0]?.message?.content ?? "{}") as { stage?: string; message?: string };
     const written = answer.message && freeDelivery(answer.message.trim());
     // The reminder names what they chose: a color that never came up in the chat is a slip («البني 58» for بيج).
-    const text = written && context.near && newColor(written, history) ? "طلبك جاهز نثبتوه استاذ، نحجزهولك؟ والدفع لما يوصلك" : written;
+    const said = written && repeatedFabric(written, history);
+    const text = said ? "استاذ، نحجزلك مقاسك؟ والدفع لما يوصلك 😊" : written && context.near && newColor(written, history) ? "طلبك جاهز نثبتوه استاذ، نحجزهولك؟ والدفع لما يوصلك" : written;
     return answer.stage === "choosing" && text ? { text, stage: answer.stage, usage } : { stage: answer.stage, usage };
   } catch {
     return { usage };
@@ -1189,6 +1192,21 @@ export function profileName(name: string | undefined, history: ChatTurn[], conte
   return !given.some((w) => theirs.has(w));
 }
 
+// Several of our sets come in the same colors and sizes: the product saved is the one named in the summary he confirmed.
+export function otherProduct(items: OrderItem[], history: ChatTurn[]): string[] {
+  const names = [...new Set(listStock().map((r) => r.product))];
+  const summary = stockName(lastSummaries(history).join(" ").replace(/\s+/g, " "));
+  if (!summary) return [];
+  // The longest names first, so «طقم عربي» inside a longer name isn't counted.
+  const said = names.filter((n) => summary.includes(stockName(n)));
+  const ambiguous = (i: OrderItem) => Boolean(focusProduct()) && SET_NAME.test(i.product ?? "") && !names.some((n) => stockName(n) === stockName(i.product!));
+  return items.flatMap((i, n) => {
+    const kept = stockProductFor(i.product);
+    if (ambiguous(i) && kept !== focusProduct()) return [`Item ${n + 1}'s product "${i.product}" could be more than one of our sets. Write its exact name from the stock list, the one whose price and photos the customer saw in this chat.`];
+    return said.length && kept && !said.includes(kept) ? [`Item ${n + 1} is «${kept}», but the summary the customer confirmed says «${said.join("» و«")}». Save the product they confirmed; if the summary was wrong, send the right one first.`] : [];
+  });
+}
+
 const lineNumber = (text: string, line: RegExp) => Number(letters(text).replace(/(\d)[,٬](?=\d{3})/g, "$1").match(line)?.[1]) || undefined;
 const summaryTotal = (text: string) => lineNumber(text, /الاجمالي\s*:\s*(\d+)/);
 const summaryCount = (text: string) => lineNumber(text, /العدد\s*:\s*(\d+)/);
@@ -1253,12 +1271,14 @@ export function summaryLacks(text: string): string | undefined {
 
 // The summary in the knowledge documents' format, for when the model won't write it.
 export function orderSummary(order: CollectedOrder): string {
-  const items = order.items.length ? order.items : [{ product: "", color: "", size: "", quantity: 1 }];
+  const items = order.items.length ? [...order.items] : [{ product: "", color: "", size: "", quantity: 1 }];
   const one = items.length === 1;
   const count = items.reduce((n, i) => n + (Number(i.quantity) || 1), 0);
   // Our main set unless the items name another product (the clearance sets are "طقم …" too, with their own name
   // and price); a one-size product has no size line.
-  const isSet = (i: OrderItem) => !i.product?.trim() || (SET_NAME.test(i.product) && isMainSet(i.product));
+  const focus = focusProduct();
+  if (focus) items.forEach((i, n) => (items[n] = { ...i, product: i.product?.trim() ? (stockProductFor(i.product) ?? i.product) : focus }));
+  const isSet = (i: OrderItem) => !focus && (!i.product?.trim() || (SET_NAME.test(i.product) && isMainSet(i.product)));
   const products = [...new Set(items.map((i) => (isSet(i) ? "طقم عربي 3 قطع" : i.product!.trim())))];
   const size = (i: OrderItem) => (ONE_SIZE.test(String(i.size ?? "").trim()) ? "" : String(i.size));
   return [
@@ -1422,12 +1442,23 @@ export const selfCorrects = (text: string) => SELF_CORRECTION.test(text) || REPE
 // Only the clear «لا — غلط. نعيد» stops the message after the rewrite; a word twice can be right («ما عندنا، عندنا كاش»).
 const thinksAloud = (text: string) => SELF_CORRECTION.test(text);
 
+// The fabric is said once in a chat: every answer ended with «قماشه ياباني», and it wears customers out (the owner,
+// Dec 2026). Again only when they ask about it.
+const FABRIC = /تويوبو|ياباني|قماش|خام[ةت]/;
+const FABRIC_ASK = /قماش|خام|نوعي|شتوي|صيفي|خريفي|يدف|ثقيل|خفيف|ينكو|كتان|قطن|بوليستر|تويوبو|ياباني|جود/;
+export function repeatedFabric(text: string, history: ChatTurn[]): string | undefined {
+  if (!FABRIC.test(text) || !history.some((t) => t.role === "business" && FABRIC.test(t.text))) return undefined;
+  const now = history.slice(history.findLastIndex((t) => t.role === "business") + 1);
+  if (now.some((t) => t.role === "customer" && FABRIC_ASK.test(t.text.replace(/\[[^\]]*\]/g, " ")))) return undefined;
+  return "You already told them about the fabric in this chat: don't mention the fabric or its quality again (no «ياباني», «تويوبو», «قماش», «خامة»), it annoys them. Keep the rest. If a reason is needed, a different short one (the pockets, the cut, it suits any outing, they pay when it arrives), or none.";
+}
+
 // The dearer set's price said the first time as a number alone: it goes with one reason it's worth it.
-const WORTH = /ياباني|جاكيت|شتوي|كيس قماش|جيوب|جيبين|عملي/;
+const WORTH = /ياباني|جاكيت|شتوي|كيس قماش|جيوب|جيبين|عملي|مشوار|مرت[ّ]?ب|قص[ةت]|كامل|3 قطع/;
 export function barePrice(text: string, history: ChatTurn[]): string | undefined {
   const price = text.match(/(?<!\d)(?:485|400)(?!\d)|٤٨٥|٤٠٠/)?.[0];
   if (!price || WORTH.test(text) || SUMMARY.test(text) || history.some((t) => t.role === "business" && t.text.includes(price))) return undefined;
-  return "It gives the price as a bare number. Add ONE short reason right after it, from the product's document (e.g. «قماش تويوبو ياباني وقصة بياقة جاكيت»), then the free delivery and cash on delivery, then the question. Keep it to 2-3 short lines.";
+  return "It gives the price as a bare number. Add ONE short reason right after it, from the product's document, one you haven't said yet in this chat (the cut, the pockets, it suits any outing; the fabric only if it wasn't mentioned), then the free delivery and cash on delivery, then the question. Keep it to 2-3 short lines.";
 }
 
 // The question we end with, already asked word for word: «شن اللون اللي عجبك؟» after the photos, again after the price,

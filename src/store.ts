@@ -888,11 +888,25 @@ export function setPausedProducts(products: string[]) {
 export const isPaused = (product: string | undefined, paused = pausedProducts()) =>
   Boolean(product?.trim()) && paused.some((p) => stockName(p) === stockName(product!));
 
+// The product our ad is for now (setting "focus_product"): the assistant sells it to everyone, and the other products
+// only to a customer who asks for one (the owner, Dec 2026). Empty: all products alike.
+export function focusProduct(rows = listStock()): string | undefined {
+  const name = getSetting("focus_product")?.trim();
+  return name && !isPaused(name) ? rows.find((r) => stockName(r.product) === stockName(name))?.product : undefined;
+}
+export function setFocusProduct(product: string) {
+  setSetting("focus_product", product);
+}
+
 // What an order item's name means while products are paused: the bare set («الطقم العربي», or no name) is the one set on
 // sale, not the paused main set. A paused product named as itself stays, and is refused (see orderProblems).
 export function onSaleName(name: string | undefined, rows = listStock()): string {
   const paused = pausedProducts();
   const own = name?.trim() ?? "";
+  if (!own) {
+    const focus = focusProduct(rows);
+    if (focus) return focus;
+  }
   if (!paused.length || (own && !SET_NAME.test(own))) return own;
   const sets = [...new Set(rows.map((r) => r.product))].filter((p) => SET_NAME.test(p) && !isPaused(p, paused));
   const means = stockProductFor(own, rows);
